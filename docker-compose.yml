@@ -1,59 +1,40 @@
 services:
-
-  # ── Ollama: local LLM for PII detection ─────────────────────────────────────
-  ollama:
-    image: ollama/ollama:latest
-    container_name: llm-hasher-ollama
+  gliner-detector:
+    build:
+      context: .
+      dockerfile: deploy/gliner/Dockerfile
     restart: unless-stopped
-    volumes:
-      - ollama_models:/root/.ollama
-    ports:
-      - "11434:11434"
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
-
-  # ── Model pull: runs once to ensure llama3.2:3b is available ────────────────
-  ollama-init:
-    image: ollama/ollama:latest
-    container_name: llm-hasher-ollama-init
-    depends_on:
-      ollama:
-        condition: service_healthy
-    entrypoint: ["ollama", "pull", "llama3.2:3b"]
     environment:
-      - OLLAMA_HOST=http://ollama:11434
-    volumes:
-      - ollama_models:/root/.ollama
-    restart: "no"
+      GLINER_CPU_THREADS: "${GLINER_CPU_THREADS:-4}"
+      GLINER_BATCH_SIZE: "${GLINER_BATCH_SIZE:-8}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/readyz', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
 
-  # ── llm-hasher service ───────────────────────────────────────────────────────
   llm-hasher:
     build: .
-    container_name: llm-hasher
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${LLM_HASHER_LISTEN_ADDRESS:-127.0.0.1}:8080:8080"
     env_file:
       - path: .env
         required: false
     environment:
-      - CONFIG_PATH=/app/configs/config.yaml
-      - OLLAMA_BASE_URL=http://ollama:11434
+      GLINER_BASE_URL: http://gliner-detector:8090
     volumes:
-      - ./data:/app/data
-      - ./configs:/app/configs:ro
+      - "${LLM_HASHER_VAULT_DATA:-vault_data}:/app/data"
+      - type: bind
+        source: "${LLM_HASHER_CONFIG:-./configs/config.example.yaml}"
+        target: /app/configs/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
-      ollama-init:
-        condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+      gliner-detector:
+        condition: service_healthy
 
 volumes:
-  ollama_models:
+  vault_data:

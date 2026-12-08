@@ -27,6 +27,7 @@ type options struct {
 
 func defaultOptions() options {
 	return options{
+		glinerURL:           "http://localhost:8090",
 		ollamaBaseURL:       "http://localhost:11434",
 		ollamaModel:         "llama3.2:3b",
 		ollamaTimeout:       20 * time.Second,
@@ -38,9 +39,10 @@ func defaultOptions() options {
 	}
 }
 
-// WithOllama sets the Ollama base URL and model.
+// WithOllama selects Ollama and sets its base URL and model.
 func WithOllama(baseURL, model string) Option {
 	return func(o *options) {
+		o.glinerURL = ""
 		o.ollamaBaseURL = baseURL
 		o.ollamaModel = model
 	}

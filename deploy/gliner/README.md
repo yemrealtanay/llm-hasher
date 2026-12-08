@@ -1,23 +1,23 @@
-# GLiNER2-PII staging PoC
+# Deploy the GLiNER2-PII detector
 
-Run a separate llm-hasher service for the comparison. Keep the existing
-Ollama-backed staging service available as the baseline. The PoC has its own
-ephemeral SQLite vault and uses the same tokenize and detokenize endpoints.
+GLiNER2-PII is the default contextual detector for new installations. The
+root Docker Compose file includes the detector and llm-hasher. Use separate
+test instances and vaults when comparing GLiNER2 with Ollama.
 
 ## Railway
 
-In the same staging environment, create two private services from this branch.
+In the same Railway environment, create two private services from this repository.
 Use the repository root as the build context for both.
 
 | Service | Variables | Health check |
 | --- | --- | --- |
-| `gliner-detector` | `RAILWAY_DOCKERFILE_PATH=/deploy/gliner/Dockerfile`, `PORT=8090`, `GLINER_CPU_THREADS=4` | `/readyz` |
+| `gliner-detector` | `RAILWAY_DOCKERFILE_PATH=/deploy/gliner/Dockerfile`, `PORT=8090`, `GLINER_CPU_THREADS=8`, `GLINER_BATCH_SIZE=8` | `/readyz` |
 | `llm-hasher-gliner` | `PORT=8080`, `GLINER_BASE_URL=http://${{gliner-detector.RAILWAY_PRIVATE_DOMAIN}}:8090`, `VAULT_KEY` | `/healthz` |
 
-Generate a separate vault key with `openssl rand -hex 32`. Neither service needs a
-public domain, TCP proxy, or volume. The detector image contains the pinned model
-and runs inference offline. Its health check starts responding after the model
-loads. The hasher's `/readyz` checks the selected detector.
+Generate a separate vault key with `openssl rand -hex 32`. The detector needs no volume. Attach a persistent volume at `/app/data` on the
+hasher if context mappings must survive replacement. The detector image contains
+the pinned model and runs inference offline. The hasher's `/readyz` checks the
+selected detector.
 
 The detector returns UTF-8 byte spans. The Go service validates those spans and
 continues to run the existing regex rules and vault code. The confidence threshold
@@ -27,8 +27,8 @@ and must be calibrated independently if the PoC proceeds.
 ## Library and standalone server
 
 The Go library exposes `hasher.WithGLiNER(baseURL)`. The standalone server accepts
-the top-level YAML setting `gliner_url`. The Railway staging config reads it from
-`GLINER_BASE_URL`. Omitting it selects Ollama. An unavailable selected detector
+`detector: gliner` and `gliner_url`. The bundled config reads the URL from
+`GLINER_BASE_URL`. Use `detector: ollama` to select Ollama. An unavailable selected detector
 fails tokenization without returning a partially masked response.
 
 ## Compare GLiNER batch sizes

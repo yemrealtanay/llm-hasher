@@ -10,8 +10,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	DetectorGLiNER = "gliner"
+	DetectorOllama = "ollama"
+)
+
 // Config is the top-level application configuration.
 type Config struct {
+	Detector  string        `yaml:"detector"`
 	Server    ServerConfig  `yaml:"server"`
 	Ollama    OllamaConfig  `yaml:"ollama"`
 	GLiNERURL string        `yaml:"gliner_url"`
@@ -57,11 +63,33 @@ func Load(path string) (*Config, error) {
 
 	expanded := expandEnvVars(string(raw))
 
-	cfg := defaults()
-	if err := yaml.Unmarshal([]byte(expanded), cfg); err != nil {
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(expanded), &document); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
-
+	cfg := defaults()
+	if document.Kind != 0 {
+		if err := document.Decode(cfg); err != nil {
+			return nil, fmt.Errorf("parse config: %w", err)
+		}
+	}
+	if cfg.Detector == "" {
+		cfg.Detector = DetectorGLiNER
+		if document.Kind != 0 && cfg.GLiNERURL == "" {
+			var legacy struct {
+				Ollama *yaml.Node `yaml:"ollama"`
+			}
+			if err := document.Decode(&legacy); err != nil {
+				return nil, fmt.Errorf("parse detector config: %w", err)
+			}
+			if legacy.Ollama != nil {
+				cfg.Detector = DetectorOllama
+			}
+		}
+	}
+	if cfg.GLiNERURL == "" {
+		cfg.GLiNERURL = "http://localhost:8090"
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
@@ -118,8 +146,14 @@ func (c *Config) validate() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port must be 1–65535")
 	}
-	if c.GLiNERURL == "" && c.Ollama.BaseURL == "" {
-		return fmt.Errorf("ollama.base_url is required")
+	switch c.Detector {
+	case DetectorGLiNER:
+	case DetectorOllama:
+		if c.Ollama.BaseURL == "" {
+			return fmt.Errorf("ollama.base_url is required")
+		}
+	default:
+		return fmt.Errorf("detector must be gliner or ollama")
 	}
 	if c.Ollama.ConfidenceThreshold < 0 || c.Ollama.ConfidenceThreshold > 1 {
 		return fmt.Errorf("ollama.confidence_threshold must be 0.0–1.0")

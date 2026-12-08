@@ -13,9 +13,9 @@ Thank you for your interest in contributing. This document covers the most commo
 ```bash
 git clone https://github.com/yemrealtanay/llm-hasher
 cd llm-hasher
-make setup       # installs Ollama, pulls model, builds binary
+make setup       # copies the example config and builds the binary
 make test        # run tests
-make run         # start the server
+make docker-up   # start the GLiNER2 stack and local HTTP API
 ```
 
 ## Project Structure
@@ -25,7 +25,7 @@ cmd/llm-hasher/      Binary entry point
 pkg/hasher/          Public library API — stable interface, breaking changes need discussion
 internal/
   config/            YAML config loading
-  detector/          PII detection (regex + Ollama)
+  detector/          PII detection (regex + GLiNER2 or Ollama)
   tokenizer/         Token generation and text replacement
   vault/             Encrypted SQLite storage
   server/            HTTP handlers
