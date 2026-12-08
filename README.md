@@ -67,7 +67,7 @@ The LLM receives the tokenized version — it still understands the context ("th
 | `EMAIL` | Regex |
 | `PHONE_NUMBER` | Regex (international formats) |
 | `IP_ADDRESS` | Regex (IPv4) |
-| `BANK_ACCOUNT` | Regex (IBAN) |
+| `BANK_ACCOUNT` | Regex (compact IBANs, GB IBANs with optional spaces and lowercase, and UK sort codes and account numbers with labels) |
 | `PERSON_NAME` | Ollama LLM (context-aware) |
 | `HOME_ADDRESS` | Ollama LLM (context-aware) |
 | `NATIONAL_ID` | Ollama LLM (SSN, TC Kimlik, NIN, etc.) |

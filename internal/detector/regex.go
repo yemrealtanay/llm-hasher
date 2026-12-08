@@ -4,11 +4,15 @@ import (
 	"regexp"
 )
 
-// regexRule maps a PIIType to a compiled regex. Each match group 0 is the full value.
+// regexRule maps a PIIType to a compiled regex. ValueGroup selects the sensitive span within a match.
 type regexRule struct {
-	Type    PIIType
-	Pattern *regexp.Regexp
+	Type       PIIType
+	Pattern    *regexp.Regexp
+	ValueGroup int
 }
+
+const bankSpace = `[ \t\x{00a0}\x{202f}]`
+const bankLabelSeparator = bankSpace + `*(?:is\b` + bankSpace + `*)?[:=#-]?` + bankSpace + `*`
 
 var regexRules = []regexRule{
 	{
@@ -17,8 +21,29 @@ var regexRules = []regexRule{
 		Pattern: regexp.MustCompile(`\b(?:4[0-9]{3}|5[1-5][0-9]{2}|3[47][0-9]{2}|6(?:011|5[0-9]{2}))[- ]?[0-9]{4}[- ]?[0-9]{4}[- ]?[0-9]{3,4}\b`),
 	},
 	{
-		Type: PIITypeEmail,
+		Type:    PIITypeEmail,
 		Pattern: regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`),
+	},
+	{
+		Type: PIITypeBankAccount,
+		// GB IBAN: country code, two check digits, four bank letters, and fourteen digits.
+		Pattern: regexp.MustCompile(`(?i)\bGB(?:` + bankSpace + `*[0-9]){2}(?:` + bankSpace + `*[A-Z]){4}(?:` + bankSpace + `*[0-9]){14}\b`),
+	},
+	{
+		Type: PIITypeBankAccount,
+		// IBAN: up to 34 alphanumeric chars, country code + check digits
+		Pattern: regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{4,30}\b`),
+	},
+	{
+		Type: PIITypeBankAccount,
+		// Match the label for context and replace only the sort code.
+		Pattern:    regexp.MustCompile(`(?i)\bsort` + bankSpace + `+code\b` + bankLabelSeparator + `([0-9]{2}(?:` + bankSpace + `*-?` + bankSpace + `*[0-9]{2}){2})\b`),
+		ValueGroup: 1,
+	},
+	{
+		Type:       PIITypeBankAccount,
+		Pattern:    regexp.MustCompile(`(?i)\b(?:account` + bankSpace + `+(?:number\b|no\b\.?)|a/c\b)` + bankLabelSeparator + `([0-9](?:` + bankSpace + `*[0-9]){7})\b`),
+		ValueGroup: 1,
 	},
 	{
 		Type: PIITypePhoneNumber,
@@ -30,15 +55,10 @@ var regexRules = []regexRule{
 		// IPv4
 		Pattern: regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b`),
 	},
-	{
-		Type: PIITypeBankAccount,
-		// IBAN: up to 34 alphanumeric chars, country code + check digits
-		Pattern: regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{4,30}\b`),
-	},
 }
 
 // detectWithRegex runs all regex rules against text and returns found entities.
-// It deduplicates overlapping matches (longest match wins).
+// Earlier rules take precedence when matches overlap.
 func detectWithRegex(text string, enabledTypes map[PIIType]bool) []PIIEntity {
 	var entities []PIIEntity
 
@@ -46,9 +66,14 @@ func detectWithRegex(text string, enabledTypes map[PIIType]bool) []PIIEntity {
 		if enabledTypes != nil && !enabledTypes[rule.Type] {
 			continue
 		}
-		matches := rule.Pattern.FindAllStringIndex(text, -1)
-		for _, loc := range matches {
-			value := text[loc[0]:loc[1]]
+		matchText := text
+		if rule.Type == PIITypePhoneNumber {
+			// Keep established spans out of the phone scan without changing source offsets.
+			matchText = maskEntities(text, entities)
+		}
+		for _, match := range rule.Pattern.FindAllStringSubmatchIndex(matchText, -1) {
+			start, end := match[2*rule.ValueGroup], match[2*rule.ValueGroup+1]
+			value := text[start:end]
 			// Basic sanity: credit cards need at least 15 digits
 			if rule.Type == PIITypeCreditCard && len(extractDigits(value)) < 15 {
 				continue
@@ -60,8 +85,8 @@ func detectWithRegex(text string, enabledTypes map[PIIType]bool) []PIIEntity {
 			entities = append(entities, PIIEntity{
 				Type:       rule.Type,
 				Value:      value,
-				Start:      loc[0],
-				End:        loc[1],
+				Start:      start,
+				End:        end,
 				Confidence: 1.0,
 			})
 		}
