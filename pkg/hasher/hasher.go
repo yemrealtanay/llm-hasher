@@ -148,6 +148,18 @@ func (h *Hasher) Detokenize(ctx context.Context, text, contextID string) (string
 	return result, nil
 }
 
+// DetokenizationWarning describes a token left unresolved by strict detokenization.
+type DetokenizationWarning = tokenizer.DetokenizationWarning
+
+// DetokenizeStrict restores known whole tokens and reports unknown or malformed tokens.
+func (h *Hasher) DetokenizeStrict(ctx context.Context, text, contextID string) (string, []DetokenizationWarning, error) {
+	original, warnings, err := h.tokenizer.DetokenizeStrict(ctx, text, contextID)
+	if err != nil {
+		return "", nil, fmt.Errorf("detokenize: %w", err)
+	}
+	return original, warnings, nil
+}
+
 // DeleteContext removes all token mappings for a context (compliance/cleanup).
 func (h *Hasher) DeleteContext(ctx context.Context, contextID string) error {
 	return h.vault.DeleteContext(ctx, contextID)

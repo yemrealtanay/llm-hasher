@@ -146,20 +146,29 @@ Detect and replace PII in text with vault-backed tokens.
 
 ### `POST /v1/detokenize`
 
-Restore original values in a text that contains tokens.
+Restore original values in a text that contains tokens. Set `"strict": true` to restore only whole tokens and report unresolved token-like input. Strict mode returns HTTP 200 with `original_text` and, when needed, `detokenization_warnings`. It retains unresolved tokens in the returned text.
+
+- `token_not_in_vault` means a valid token is absent from the requested context.
+- `malformed_token` means a recognizable token candidate has an invalid context prefix, separator, or suffix. A valid token uses a six-character alphanumeric context prefix and an eight-character hexadecimal suffix.
+
+Without `strict` or with `strict: false`, the response contains only `original_text`. Library clients can opt in with `Hasher.DetokenizeStrict`.
 
 **Request:**
 ```json
 {
-  "text": "The user provided CREDIT_CARD_zoomc7_4f8a2b as payment.",
-  "context_id": "zoom_call_789"
+  "text": "The user provided CREDIT_CARD_zoomca_4f8a2b10 as payment. Reference: BANK_ACCOUNT_zoomca_HALLUCINATED.",
+  "context_id": "zoom_call_789",
+  "strict": true
 }
 ```
 
 **Response:**
 ```json
 {
-  "original_text": "The user provided 4111-1111-1111-1111 as payment."
+  "original_text": "The user provided 4111-1111-1111-1111 as payment. Reference: BANK_ACCOUNT_zoomca_HALLUCINATED.",
+  "detokenization_warnings": [
+    {"token": "BANK_ACCOUNT_zoomca_HALLUCINATED", "reason": "malformed_token"}
+  ]
 }
 ```
 
