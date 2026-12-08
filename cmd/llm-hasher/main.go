@@ -52,6 +52,7 @@ func run() error {
 	logger.Info("starting llm-hasher",
 		"config", cfgPath,
 		"ollama_model", cfg.Ollama.Model,
+		"gliner_enabled", cfg.GLiNERURL != "",
 		"vault_db", cfg.Vault.DBPath,
 	)
 
@@ -64,6 +65,7 @@ func run() error {
 
 	opts := []hasher.Option{
 		hasher.WithOllama(cfg.Ollama.BaseURL, cfg.Ollama.Model),
+		hasher.WithGLiNER(cfg.GLiNERURL),
 		hasher.WithOllamaTimeout(cfg.Ollama.Timeout),
 		hasher.WithConfidenceThreshold(cfg.Ollama.ConfidenceThreshold),
 		hasher.WithChunking(cfg.Ollama.ChunkSize, cfg.Ollama.NumParallel),

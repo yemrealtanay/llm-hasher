@@ -1,0 +1,144 @@
+import json
+import os
+import socket
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
+
+import torch
+from gliner2 import AutoExtractor
+
+
+LABELS = {
+    "PERSON_NAME": "full_name",
+    "HOME_ADDRESS": "address",
+    "NATIONAL_ID": "national_id_number",
+    "DATE_OF_BIRTH": "date_of_birth",
+    "PASSPORT": "passport_number",
+}
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+
+
+class Detector:
+    def __init__(self, model_path: str, threads: int):
+        torch.set_num_threads(threads)
+        self.model = AutoExtractor.from_pretrained(model_path, map_location="cpu")
+        self.lock = Lock()
+
+    def detect(self, text: str, types: list[str], threshold: float) -> list[dict]:
+        if not text.strip():
+            return []
+
+        with self.lock:
+            result = self.model.extract_entities_long(
+                text,
+                [LABELS[pii_type] for pii_type in types],
+                threshold=threshold,
+                chunk_size=192,
+                chunk_overlap=48,
+                batch_size=4,
+                include_confidence=True,
+                include_spans=True,
+            )
+
+        # GLiNER gives Python character offsets. llm-hasher uses UTF-8 byte offsets.
+        byte_offsets = [0]
+        for character in text:
+            byte_offsets.append(byte_offsets[-1] + len(character.encode("utf-8")))
+
+        entities = []
+        for pii_type in types:
+            for entity in result["entities"].get(LABELS[pii_type], []):
+                start, end = entity["start"], entity["end"]
+                if not (0 <= start < end <= len(text)) or text[start:end] != entity["text"]:
+                    raise ValueError("Invalid model span")
+                if entity["confidence"] >= threshold:
+                    entities.append({
+                        "type": pii_type,
+                        "value": entity["text"],
+                        "start": byte_offsets[start],
+                        "end": byte_offsets[end],
+                        "confidence": entity["confidence"],
+                    })
+        # Preserve the wider span when detections start at the same offset.
+        return sorted(entities, key=lambda entity: (entity["start"], -entity["end"]))
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    def reply(self, status: HTTPStatus, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path == "/readyz":
+            self.reply(HTTPStatus.OK, {"status": "ok"})
+        else:
+            self.reply(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        if self.path != "/detect":
+            self.reply(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+            if content_length > MAX_REQUEST_BYTES:
+                self.reply(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
+                return
+            if content_length <= 0:
+                raise ValueError("Missing request body")
+            payload = json.loads(self.rfile.read(content_length))
+            text, types, threshold = payload["text"], payload["types"], payload["threshold"]
+            if (
+                not isinstance(text, str)
+                or not isinstance(types, list)
+                or not types
+                or not all(isinstance(pii_type, str) and pii_type in LABELS for pii_type in types)
+                or type(threshold) not in (float, int)
+                or not 0 <= threshold <= 1
+            ):
+                raise ValueError("Invalid detection parameters")
+        except (ValueError, KeyError, TypeError):
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": "invalid detection request"})
+            return
+
+        try:
+            entities = self.server.detector.detect(text, types, threshold)
+        except Exception as error:
+            # Errors can contain input text. Log the exception type only.
+            print(f"Detection failed: {type(error).__name__}", flush=True)
+            self.reply(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detection failed"})
+            return
+
+        self.reply(HTTPStatus.OK, {"entities": entities})
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+
+class DetectorServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+    def __init__(self, port: int, detector: Detector):
+        self.detector = detector
+        super().__init__(("::", port), RequestHandler)
+
+
+if __name__ == "__main__":
+    detector = Detector(
+        model_path=os.environ.get("GLINER_MODEL_DIR", "/opt/gliner-model"),
+        threads=int(os.environ.get("GLINER_CPU_THREADS", "4")),
+    )
+    port = int(os.environ.get("PORT", "8090"))
+    with DetectorServer(port, detector) as server:
+        print(f"GLiNER ready on port {port}", flush=True)
+        server.serve_forever()

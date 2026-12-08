@@ -10,9 +10,10 @@ import (
 	"sync"
 )
 
-// Detector detects PII entities in text using hybrid regex + Ollama LLM.
+// Detector combines regex and contextual PII detection.
 type Detector struct {
 	ollamaURL   string
+	glinerURL   string
 	model       string
 	threshold   float64
 	chunkSize   int // max words per LLM chunk
@@ -24,6 +25,7 @@ type Detector struct {
 // Config configures a Detector.
 type Config struct {
 	OllamaBaseURL       string
+	GLiNERURL           string
 	Model               string
 	ConfidenceThreshold float64
 	ChunkSize           int
@@ -59,6 +61,7 @@ func New(cfg Config) *Detector {
 
 	return &Detector{
 		ollamaURL:   strings.TrimRight(cfg.OllamaBaseURL, "/"),
+		glinerURL:   strings.TrimRight(cfg.GLiNERURL, "/"),
 		model:       cfg.Model,
 		threshold:   cfg.ConfidenceThreshold,
 		chunkSize:   chunkSize,
@@ -69,7 +72,7 @@ func New(cfg Config) *Detector {
 }
 
 // Detect finds all PII entities in text using regex for structured types and
-// Ollama for contextual types (names, addresses, IDs, passports).
+// the configured detector for contextual types (names, addresses, IDs, passports).
 func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, error) {
 	// 1. Regex pass (fast, structured PII)
 	regexEntities := detectWithRegex(text, d.enabled)
@@ -78,26 +81,30 @@ func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, er
 	//    so the LLM doesn't double-detect already-found items.
 	maskedText := maskEntities(text, regexEntities)
 
-	// 3. LLM pass for contextual PII (names, addresses, national IDs, passports)
-	needsLLM := false
+	// 3. Detect contextual PII in the text with regex findings blanked out.
+	needsContextualDetector := false
 	for t := range d.enabled {
 		if !regexDetectedTypes[t] {
-			needsLLM = true
+			needsContextualDetector = true
 			break
 		}
 	}
 
-	var llmEntities []PIIEntity
-	if needsLLM && maskedText != "" {
+	var contextualEntities []PIIEntity
+	if needsContextualDetector && maskedText != "" {
 		var err error
-		llmEntities, err = d.detectWithLLM(ctx, maskedText)
+		if d.glinerURL != "" {
+			contextualEntities, err = d.detectWithGLiNER(ctx, maskedText)
+		} else {
+			contextualEntities, err = d.detectWithLLM(ctx, maskedText)
+		}
 		if err != nil {
-			return DetectionResult{}, fmt.Errorf("llm detection: %w", err)
+			return DetectionResult{}, fmt.Errorf("contextual PII detection: %w", err)
 		}
 	}
 
 	// 4. Merge and deduplicate
-	all := deduplicateEntities(append(regexEntities, llmEntities...))
+	all := deduplicateEntities(append(regexEntities, contextualEntities...))
 
 	return DetectionResult{Entities: all, Text: text}, nil
 }
@@ -257,19 +264,23 @@ func maskEntities(text string, entities []PIIEntity) string {
 	return string(b)
 }
 
-// Ping checks that the Ollama service is reachable.
+// Ping checks that the selected contextual detector is ready.
 func (d *Detector) Ping(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.ollamaURL+"/api/tags", nil)
+	name, endpoint := "ollama", d.ollamaURL+"/api/tags"
+	if d.glinerURL != "" {
+		name, endpoint = "gliner", d.glinerURL+"/readyz"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("ollama unreachable: %w", err)
+		return fmt.Errorf("%s unreachable: %w", name, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("ollama returned %d", resp.StatusCode)
+		return fmt.Errorf("%s returned %d", name, resp.StatusCode)
 	}
 	return nil
 }

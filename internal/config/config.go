@@ -12,10 +12,11 @@ import (
 
 // Config is the top-level application configuration.
 type Config struct {
-	Server  ServerConfig  `yaml:"server"`
-	Ollama  OllamaConfig  `yaml:"ollama"`
-	Vault   VaultConfig   `yaml:"vault"`
-	General GeneralConfig `yaml:"general"`
+	Server    ServerConfig  `yaml:"server"`
+	Ollama    OllamaConfig  `yaml:"ollama"`
+	GLiNERURL string        `yaml:"gliner_url"`
+	Vault     VaultConfig   `yaml:"vault"`
+	General   GeneralConfig `yaml:"general"`
 }
 
 type ServerConfig struct {
@@ -31,8 +32,8 @@ type OllamaConfig struct {
 	Timeout             time.Duration `yaml:"timeout"`
 	ConfidenceThreshold float64       `yaml:"confidence_threshold"`
 	// ChunkSize is the max word count per chunk before parallel processing kicks in.
-	ChunkSize    int    `yaml:"chunk_size"`
-	NumParallel  int    `yaml:"num_parallel"`
+	ChunkSize    int      `yaml:"chunk_size"`
+	NumParallel  int      `yaml:"num_parallel"`
 	EnabledTypes []string `yaml:"enabled_types"`
 }
 
@@ -117,7 +118,7 @@ func (c *Config) validate() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("server.port must be 1–65535")
 	}
-	if c.Ollama.BaseURL == "" {
+	if c.GLiNERURL == "" && c.Ollama.BaseURL == "" {
 		return fmt.Errorf("ollama.base_url is required")
 	}
 	if c.Ollama.ConfidenceThreshold < 0 || c.Ollama.ConfidenceThreshold > 1 {

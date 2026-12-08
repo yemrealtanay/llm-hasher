@@ -9,6 +9,9 @@ server:
   write_timeout: "60s"       # Ollama inference can be slow on large texts
 
 # ─── Ollama (Local PII Detector) ─────────────────────────────────────────────
+# Set the private GLiNER URL to select it for contextual PII detection.
+# gliner_url: "http://localhost:8090"
+
 ollama:
   base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}"
   model: "llama3.2:3b"       # llama3.1:8b for higher recall at cost of speed
