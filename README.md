@@ -4,7 +4,7 @@
 
 **Privacy-first PII tokenization middleware for LLM pipelines.**
 
-Replace sensitive data with opaque tokens before sending to any LLM.
+Replace detected sensitive data with opaque tokens before calling an LLM.
 Restore original values on the way back. Your vault, your keys.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -12,7 +12,7 @@ Restore original values on the way back. Your vault, your keys.
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker)](docker-compose.yml)
 [![GLiNER2](https://img.shields.io/badge/Detector-GLiNER2-blue)](https://github.com/fastino-ai/GLiNER2)
 
-[Quick Start](#quick-start) · [API Reference](#api-reference) · [How It Works](#how-it-works) · [Contributing](#contributing)
+[Quick Start](#quick-start) · [Upgrade to v1.0](#upgrade-to-v10) · [API Reference](#api-reference) · [Contributing](#contributing)
 
 </div>
 
@@ -43,10 +43,10 @@ Your App ──► POST /v1/detokenize ──► llm-hasher ──► original t
 ```
 Input:   "Hi, my card is 4111-1111-1111-1111 and email is john@example.com"
 
-Output:  "Hi, my card is CREDIT_CARD_john12_4f8a2b and email is EMAIL_john12_9c3d1a"
+Output:  "Hi, my card is CREDIT_CARD_john12_4f8a2b10 and email is EMAIL_john12_9c3d1a20"
 ```
 
-The LLM receives the tokenized version — it still understands the context ("the user provided a CREDIT_CARD") but never sees the real number. When the LLM's response comes back, you send it through `/v1/detokenize` and get real values back.
+The LLM receives the tokenized version and sees a `CREDIT_CARD` token in place of the detected number. Pass the response to `/v1/detokenize` with the same context ID to restore known values.
 
 ## Features
 
@@ -106,7 +106,35 @@ curl --fail http://127.0.0.1:8080/readyz
 This configuration starts Ollama, downloads `llama3.2:3b`, and uses the same
 HTTP API and vault. Set `OLLAMA_MODEL` in `.env` to select another available model.
 
-### Upgrade from v0.2.x
+## Upgrade to v1.0
+
+Keep the same SQLite file, vault key, and volume mount. v1.0 reads existing
+v0.3.0 mappings without converting the vault schema or changing token format.
+
+- With `strict: true`, an unknown, deleted, or expired context returns HTTP 404
+  with `code: "context_not_found"`. An active context still returns HTTP 200
+  with warnings for unresolved token candidates.
+- A context's expiry takes effect as soon as its TTL elapses. Reusing an active
+  context keeps its original expiry.
+- Use positive Go duration strings for explicit TTLs (for example `168h`).
+  Blank TTL and `"0"` select the configured default. Review the 512 KiB JSON
+  body and 16-item batch limits before sending long or batched requests.
+- Service authentication is optional. Configure `LLM_HASHER_API_TOKEN` for
+  clients and `GLINER_API_TOKEN` for the private detector connection.
+
+### Local validation
+
+In four synthetic transcripts of 770–4,288 words, v0.3.0 and v1.0 each fully
+masked 27 of 27 labeled occurrences and produced identical masking spans.
+Both versions classified one passport number as `PHONE_NUMBER` while masking
+the full number. Median local tokenization time across eight requests per
+version was 3.13 s for v0.3.0 and 3.00 s for v1.0. Both used the same GLiNER2
+model, CPU thread count, and batch size. These timings describe this local run.
+
+Read the [v1.0.0 release notes](https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.0.0)
+before upgrading an existing client.
+
+### Older v0.2.x and Compose installations
 
 Existing standalone configurations with an `ollama:` section and no explicit
 `detector` keep using Ollama. Set `detector: gliner` and point `gliner_url` at
@@ -151,30 +179,38 @@ Detect and replace PII in text with vault-backed tokens.
 |---|---|---|
 | `text` | yes | The text to tokenize |
 | `context_id` | no | Your own ID to scope the mappings. If omitted, a random one is generated and returned. Use a stable ID from your domain for later detokenization. |
-| `ttl` | no | Token expiry duration (e.g. `"24h"`, `"7d"`). Omit it or use `"0"` to use the server default. |
+| `ttl` | no | Context lifetime (e.g. `"24h"`, `"168h"`). Omit it or use `"0"` to use the server default. Invalid durations or durations above the configured maximum return HTTP 400 with `invalid_ttl`. |
 
 **Response:**
 ```json
 {
-  "tokenized_text": "My card is CREDIT_CARD_zoomc7_4f8a2b and I live at HOME_ADDRESS_zoomc7_9c3d1a",
+  "tokenized_text": "My card is CREDIT_CARD_zoomca_4f8a2b10 and I live at HOME_ADDRESS_zoomca_9c3d1a20",
   "context_id": "zoom_call_789",
   "entities": [
-    { "token": "CREDIT_CARD_zoomc7_4f8a2b", "pii_type": "CREDIT_CARD" },
-    { "token": "HOME_ADDRESS_zoomc7_9c3d1a", "pii_type": "HOME_ADDRESS" }
+    { "token": "CREDIT_CARD_zoomca_4f8a2b10", "pii_type": "CREDIT_CARD" },
+    { "token": "HOME_ADDRESS_zoomca_9c3d1a20", "pii_type": "HOME_ADDRESS" }
   ]
 }
 ```
 
 ---
 
+A context's first successful tokenization sets its expiry. Reusing a live context
+keeps that expiry. Once expired, its mappings cannot be restored or reused,
+regardless of the cleanup schedule. Use a fresh context ID for a new operation.
+
 ### `POST /v1/detokenize`
 
-Restore original values in a text that contains tokens. Set `"strict": true` to restore only whole tokens and report unresolved token-like input. Strict mode returns HTTP 200 with `original_text` and, when needed, `detokenization_warnings`. It retains unresolved tokens in the returned text.
+Restore original values in a text that contains tokens. Set `"strict": true` to restore only whole tokens and report unresolved token-like input. For an active context, strict mode returns HTTP 200 with `original_text` and, when needed, `detokenization_warnings`. It retains unresolved tokens in the returned text.
 
 - `token_not_in_vault` means a valid token is absent from the requested context.
 - `malformed_token` means a recognizable token candidate has an invalid context prefix, separator, or suffix. A valid token uses a six-character alphanumeric context prefix and an eight-character hexadecimal suffix.
 
-Without `strict` or with `strict: false`, the response contains only `original_text`. Library clients can opt in with `Hasher.DetokenizeStrict`.
+An unknown, deleted, or expired context returns HTTP 404 in strict mode, with
+`{"error":"context not found","code":"context_not_found"}`. In non-strict mode,
+an unavailable context passes through the input as `original_text`. Go callers
+using `Hasher.DetokenizeStrict` can check `hasher.ErrContextNotFound` with
+`errors.Is`.
 
 **Request:**
 ```json
@@ -199,7 +235,9 @@ Without `strict` or with `strict: false`, the response contains only `original_t
 
 ### `POST /v1/tokenize/batch`
 
-Tokenize multiple texts in a single request (processed in parallel).
+Tokenize up to 16 texts in one request (processed in parallel). Input validation
+runs before processing. Each item's vault write is atomic. If detection fails for
+one item, mappings for other successful items may still be stored.
 
 **Request:**
 ```json
@@ -212,6 +250,10 @@ Tokenize multiple texts in a single request (processed in parallel).
 ```
 
 ---
+
+JSON requests have a 512 KiB limit. Errors include a human-readable `error` and a
+machine-readable `code`. For tokenization, expect HTTP 413 for size limits, 502
+for detector failures, 503 for capacity limits and 504 for detector timeouts.
 
 ### `DELETE /v1/contexts/{context_id}`
 
@@ -314,9 +356,14 @@ The GLiNER2 service accepts `GLINER_CPU_THREADS` and `GLINER_BATCH_SIZE`.
 
 Set `VAULT_KEY` to 64 hex characters to supply a key explicitly. Without
 it, the example configuration generates and saves a key at `data/vault.key`.
-Keep the key with the vault across deploys. The HTTP API has no built-in
-authentication. Keep it on a trusted network, or put authentication in
-front of it when exposing it to clients.
+Keep the key with the vault across deploys. The existing SQLite schema and
+stored token format are compatible with v0.3.0. Set `vault.max_ttl` to cap new
+HTTP contexts. Existing contexts keep their stored expiry.
+
+Keep both services on a private network. Set `LLM_HASHER_API_TOKEN` on the
+hasher to require `Authorization: Bearer <token>` on `/v1` routes. For a
+separate GLiNER service, set a different `GLINER_API_TOKEN` on both the hasher
+and GLiNER to protect `/detect`. Health endpoints remain available to probes.
 
 ### Performance
 

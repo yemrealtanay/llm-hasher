@@ -13,6 +13,7 @@ type Option func(*options)
 type options struct {
 	ollamaBaseURL       string
 	glinerURL           string
+	glinerAPIToken      string
 	ollamaModel         string
 	ollamaTimeout       time.Duration
 	confidenceThreshold float64
@@ -51,6 +52,11 @@ func WithOllama(baseURL, model string) Option {
 // WithGLiNER selects a private GLiNER service for contextual PII detection.
 func WithGLiNER(baseURL string) Option {
 	return func(o *options) { o.glinerURL = baseURL }
+}
+
+// WithGLiNERAPIToken sets the optional bearer token for GLiNER detection requests.
+func WithGLiNERAPIToken(token string) Option {
+	return func(o *options) { o.glinerAPIToken = token }
 }
 
 // WithOllamaTimeout sets the per-request contextual detector timeout.

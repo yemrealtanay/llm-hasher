@@ -4,6 +4,11 @@ GLiNER2-PII is the default contextual detector for new installations. The
 root Docker Compose file includes the detector and llm-hasher. Use separate
 test instances and vaults when comparing GLiNER2 with Ollama.
 
+Set `GLINER_API_TOKEN` on both services to authenticate requests to `/detect`.
+Use a different token for the hasher's `LLM_HASHER_API_TOKEN`.
+`GLINER_MAX_PENDING` bounds concurrent detection requests, including those
+waiting for inference. It defaults to 16. When full, `/detect` responds with 503.
+
 ## Railway
 
 In the same Railway environment, create two private services from this repository.

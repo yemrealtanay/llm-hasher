@@ -26,6 +26,7 @@ type Config struct {
 }
 
 type ServerConfig struct {
+	APIToken     string        `yaml:"-"`
 	Host         string        `yaml:"host"`
 	Port         int           `yaml:"port"`
 	ReadTimeout  time.Duration `yaml:"read_timeout"`
@@ -47,6 +48,7 @@ type VaultConfig struct {
 	DBPath          string        `yaml:"db_path"`
 	KeyFile         string        `yaml:"key_file"`
 	DefaultTTL      time.Duration `yaml:"default_ttl"`
+	MaxTTL          time.Duration `yaml:"max_ttl"`
 	CleanupInterval time.Duration `yaml:"cleanup_interval"`
 }
 
@@ -90,6 +92,7 @@ func Load(path string) (*Config, error) {
 	if cfg.GLiNERURL == "" {
 		cfg.GLiNERURL = "http://localhost:8090"
 	}
+	cfg.Server.APIToken = os.Getenv("LLM_HASHER_API_TOKEN")
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
@@ -157,6 +160,12 @@ func (c *Config) validate() error {
 	}
 	if c.Ollama.ConfidenceThreshold < 0 || c.Ollama.ConfidenceThreshold > 1 {
 		return fmt.Errorf("ollama.confidence_threshold must be 0.0–1.0")
+	}
+	if c.Vault.DefaultTTL < 0 || c.Vault.MaxTTL < 0 || c.Vault.CleanupInterval < 0 {
+		return fmt.Errorf("vault durations must be nonnegative")
+	}
+	if c.Vault.MaxTTL > 0 && (c.Vault.DefaultTTL <= 0 || c.Vault.DefaultTTL > c.Vault.MaxTTL) {
+		return fmt.Errorf("vault.default_ttl must be positive and within vault.max_ttl when a maximum is set")
 	}
 	return nil
 }

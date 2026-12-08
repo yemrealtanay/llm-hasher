@@ -3,6 +3,7 @@ package detector
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,22 +11,27 @@ import (
 	"sync"
 )
 
+// ErrBusy indicates that the contextual detector has no request capacity.
+var ErrBusy = errors.New("contextual detector busy")
+
 // Detector combines regex and contextual PII detection.
 type Detector struct {
-	ollamaURL   string
-	glinerURL   string
-	model       string
-	threshold   float64
-	chunkSize   int // max words per LLM chunk
-	numParallel int // max concurrent Ollama requests
-	enabled     map[PIIType]bool
-	httpClient  *http.Client
+	ollamaURL      string
+	glinerURL      string
+	glinerAPIToken string
+	model          string
+	threshold      float64
+	chunkSize      int // max words per LLM chunk
+	numParallel    int // max concurrent Ollama requests
+	enabled        map[PIIType]bool
+	httpClient     *http.Client
 }
 
 // Config configures a Detector.
 type Config struct {
 	OllamaBaseURL       string
 	GLiNERURL           string
+	GLiNERAPIToken      string
 	Model               string
 	ConfidenceThreshold float64
 	ChunkSize           int
@@ -60,14 +66,15 @@ func New(cfg Config) *Detector {
 	}
 
 	return &Detector{
-		ollamaURL:   strings.TrimRight(cfg.OllamaBaseURL, "/"),
-		glinerURL:   strings.TrimRight(cfg.GLiNERURL, "/"),
-		model:       cfg.Model,
-		threshold:   cfg.ConfidenceThreshold,
-		chunkSize:   chunkSize,
-		numParallel: numParallel,
-		enabled:     enabled,
-		httpClient:  client,
+		ollamaURL:      strings.TrimRight(cfg.OllamaBaseURL, "/"),
+		glinerURL:      strings.TrimRight(cfg.GLiNERURL, "/"),
+		glinerAPIToken: cfg.GLiNERAPIToken,
+		model:          cfg.Model,
+		threshold:      cfg.ConfidenceThreshold,
+		chunkSize:      chunkSize,
+		numParallel:    numParallel,
+		enabled:        enabled,
+		httpClient:     client,
 	}
 }
 
@@ -183,7 +190,7 @@ func (d *Detector) ollamaDetect(ctx context.Context, text string) ([]PIIEntity, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ollama returned %d: %.200s", resp.StatusCode, respBody)
+		return nil, fmt.Errorf("ollama returned HTTP %d", resp.StatusCode)
 	}
 
 	content, err := extractOllamaContent(respBody)

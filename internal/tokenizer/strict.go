@@ -27,14 +27,14 @@ var tokenPayloadPattern = regexp.MustCompile(fmt.Sprintf(`^[a-z0-9]{%d}_[a-f0-9]
 
 // DetokenizeStrict replaces known whole tokens and reports unresolved token-like input.
 func (t *Tokenizer) DetokenizeStrict(ctx context.Context, text, contextID string) (string, []DetokenizationWarning, error) {
-	records, err := t.vault.ListByContext(ctx, contextID)
+	stored, err := t.vault.ListByContext(ctx, contextID)
 	if err != nil {
 		return "", nil, fmt.Errorf("list context tokens: %w", err)
 	}
 
-	values := make(map[string]string, len(records))
-	for _, record := range records {
-		values[strings.ToLower(record.Token)] = record.ValueOf()
+	values := make(map[string]string, len(stored))
+	for token, value := range stored {
+		values[strings.ToLower(token)] = value
 	}
 
 	// Scan the input, so a restored value that happens to look like a token is never scanned again.

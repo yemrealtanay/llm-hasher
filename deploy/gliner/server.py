@@ -1,9 +1,10 @@
+import hmac
 import json
 import os
 import socket
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 
 import torch
 from gliner2 import AutoExtractor
@@ -68,6 +69,8 @@ class Detector:
 
 
 class RequestHandler(BaseHTTPRequestHandler):
+    timeout = 10
+
     def reply(self, status: HTTPStatus, payload: dict) -> None:
         body = json.dumps(payload).encode()
         self.send_response(status)
@@ -87,6 +90,22 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
+        if self.server.api_token and not hmac.compare_digest(
+            self.headers.get("Authorization", "").encode("latin-1"),
+            b"Bearer " + self.server.api_token,
+        ):
+            self.reply(HTTPStatus.UNAUTHORIZED, {"error": "service credentials required"})
+            return
+        if not self.server.pending.acquire(blocking=False):
+            self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "detector capacity reached"})
+            return
+
+        try:
+            self.detect_and_reply()
+        finally:
+            self.server.pending.release()
+
+    def detect_and_reply(self) -> None:
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
             if content_length > MAX_REQUEST_BYTES:
@@ -131,8 +150,12 @@ class DetectorServer(ThreadingHTTPServer):
         self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
 
-    def __init__(self, port: int, detector: Detector):
+    def __init__(self, port: int, detector: Detector, api_token: str, max_pending: int):
+        if max_pending < 1:
+            raise ValueError("GLINER_MAX_PENDING must be a positive integer")
         self.detector = detector
+        self.api_token = api_token.encode("utf-8")
+        self.pending = BoundedSemaphore(max_pending)
         super().__init__(("::", port), RequestHandler)
 
 
@@ -145,6 +168,7 @@ if __name__ == "__main__":
         batch_size=batch_size,
     )
     port = int(os.environ.get("PORT", "8090"))
-    with DetectorServer(port, detector) as server:
+    max_pending = int(os.environ.get("GLINER_MAX_PENDING", "16"))
+    with DetectorServer(port, detector, os.environ.get("GLINER_API_TOKEN", ""), max_pending) as server:
         print(f"GLiNER ready on port {port} (cpu_threads={threads}, batch_size={batch_size})", flush=True)
         server.serve_forever()

@@ -677,10 +677,10 @@
 
 <!-- HERO -->
 <section class="hero">
-    <div class="hero-badge">Open Source · MIT License · v0.1.0</div>
-    <h1>Your LLM never needs<br>to see <em>real PII.</em></h1>
+    <a class="hero-badge" href="https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.0.0">v1.0.0 release notes</a>
+    <h1>Mask detected PII<br>before the <em>LLM call.</em></h1>
     <p class="hero-sub">
-        Privacy-first tokenization middleware for LLM pipelines. Strip sensitive data before it reaches any API. Restore originals on the way back. Local detection, encrypted vault, zero cloud dependency.
+        Run PII detection on your own infrastructure with GLiNER2. Replace detected values with tokens and restore known values from an encrypted SQLite vault.
     </p>
     <div class="hero-actions">
         <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank" class="btn-primary">
@@ -698,10 +698,10 @@
     <div class="flow-box">
         <div class="flow-diagram"><span class="dim">your app</span>  ──►  <span class="hl">POST /v1/tokenize</span>  ──►  llm-hasher  ──►  <span class="hl">tokenized text</span>
             │
-            <span class="ok">detects PII locally</span>  (Ollama, no cloud)
+            <span class="ok">detects PII locally</span>  (regex + GLiNER2 by default)
             <span class="ok">stores in encrypted vault</span>  (AES-256-GCM)
 
-            <span class="dim">your app</span>  ──►  <span class="warn">[LLM call with tokenized text]</span>   ← <span class="hl">real PII never sent</span>
+            <span class="dim">your app</span>  ──►  <span class="warn">[LLM call with tokenized text]</span>   ← <span class="hl">detected values stay in the vault</span>
 
             <span class="dim">your app</span>  ──►  <span class="hl">POST /v1/detokenize</span>  ──►  llm-hasher  ──►  <span class="hl">original text restored</span></div>
     </div>
@@ -711,7 +711,7 @@
 <section class="demo-section">
     <div class="section-label">What it does</div>
     <h2 class="section-title">PII in. Tokens out. Originals back.</h2>
-    <p class="section-sub">The LLM receives readable context — just not the actual sensitive values.</p>
+    <p class="section-sub">Tokens keep the surrounding text readable and identify the type of each masked value.</p>
 
     <div class="transform-grid">
         <div class="transform-card danger">
@@ -733,7 +733,7 @@
                 <span class="transform-dot"></span>
                 After tokenization
             </div>
-            <div class="transform-text">Hi, my card is <span class="token">CREDIT_CARD_j7_4f8a2b</span><br>and email is <span class="token">EMAIL_j7_9c3d1a</span><br>I live at <span class="token">HOME_ADDRESS_j7_2b1e9f</span><br>DOB: <span class="token">DATE_OF_BIRTH_j7_7a3c1d</span></div>
+            <div class="transform-text">Hi, my card is <span class="token">CREDIT_CARD_john12_4f8a2b10</span><br>and email is <span class="token">EMAIL_john12_9c3d1a20</span><br>I live at <span class="token">HOME_ADDRESS_john12_2b1e9f30</span><br>DOB: <span class="token">DATE_OF_BIRTH_john12_7a3c1d40</span></div>
         </div>
     </div>
 </section>
@@ -748,31 +748,31 @@
         <div class="feature">
             <div class="feature-icon">🔍</div>
             <h3>Hybrid detection</h3>
-            <p>Regex for structured types (cards, IBANs, emails). Local Ollama for contextual types (names, addresses, national IDs). Best of both.</p>
+            <p>Regex handles structured values such as emails and IBANs. GLiNER2 handles contextual detection by default, with Ollama available as an option.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🏠</div>
-            <h3>100% local</h3>
-            <p>Detection runs on your own infra via Ollama. Raw data never leaves your network — not even for the detection step.</p>
+            <h3>Private service access</h3>
+            <p>Run the hasher and detector on a private network. Configure separate bearer credentials for the client and detector connections.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🔐</div>
             <h3>Encrypted vault</h3>
-            <p>Token↔value mappings stored in AES-256-GCM encrypted SQLite. Keys never leave the process.</p>
+            <p>SQLite stores mappings encrypted with AES-256-GCM. A mapping becomes unavailable as soon as its context expires.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🆔</div>
-            <h3>Your own IDs</h3>
-            <p>Use context_id from your domain (contact_123, zoom_call_789) instead of tracking foreign UUIDs.</p>
+            <h3>Strict detokenization</h3>
+            <p>Restore known whole tokens in the same context. An active context returns warnings for unresolved tokens. A missing or expired context returns HTTP 404.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">⚡</div>
-            <h3>Parallel processing</h3>
-            <p>Large texts chunked and processed in parallel goroutines. Single-pass Aho-Corasick detokenization.</p>
+            <h3>Long transcripts</h3>
+            <p>GLiNER2 runs overlapping windows in CPU batches. The HTTP API bounds request and batch sizes and returns a distinct error on detector timeout.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">📦</div>
-            <h3>Dual-use</h3>
+            <h3>HTTP API and Go library</h3>
             <p>Run as a standalone HTTP service or import as a Go library. One Docker Compose command to start everything.</p>
         </div>
     </div>
@@ -782,7 +782,7 @@
 <section class="pii-section">
     <div class="section-label">Coverage</div>
     <h2 class="section-title">10 PII types detected.</h2>
-    <p class="section-sub">Structured and contextual — handled differently, protected equally.</p>
+    <p class="section-sub">Review coverage against the PII and languages in your own transcripts.</p>
 
     <div class="pii-grid">
         <div class="pii-row">
@@ -791,7 +791,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">PERSON_NAME</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">EMAIL</span>
@@ -799,7 +799,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">HOME_ADDRESS</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">PHONE_NUMBER</span>
@@ -807,7 +807,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">NATIONAL_ID</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> SSN, TC Kimlik, NIN…</span>
+            <span class="pii-method"><span class="method-badge llm">Local detector</span> SSN, TC Kimlik, NIN…</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">BANK_ACCOUNT</span>
@@ -815,7 +815,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">PASSPORT</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">IP_ADDRESS</span>
@@ -823,7 +823,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">DATE_OF_BIRTH</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
         </div>
     </div>
 </section>
@@ -844,11 +844,12 @@
 <pre><span class="cm"># 1. Tokenize before sending to LLM</span>
 <span class="var">resp</span> = <span class="fn">requests</span>.post(<span class="str">"http://localhost:8080/v1/tokenize"</span>, json={
     <span class="str">"text"</span>: transcript,
-    <span class="str">"context_id"</span>: <span class="str">f"zoom_</span>{<span class="var">call_id</span>}<span class="str">"</span>
+    <span class="str">"ttl"</span>: <span class="str">"10m"</span>
 })
+resp.raise_for_status()
 <span class="var">tokenized</span> = resp.json()
 
-<span class="cm"># 2. Send tokenized text to your LLM — real PII never transmitted</span>
+<span class="cm"># 2. Send tokenized text to your LLM</span>
 <span class="var">llm_response</span> = <span class="fn">openai</span>.chat.completions.create(
     messages=[
         {<span class="str">"role"</span>: <span class="str">"system"</span>, <span class="str">"content"</span>: <span class="str">"Summarize this call transcript."</span>},
@@ -859,26 +860,34 @@
 <span class="cm"># 3. Detokenize the response</span>
 <span class="var">final</span> = <span class="fn">requests</span>.post(<span class="str">"http://localhost:8080/v1/detokenize"</span>, json={
     <span class="str">"text"</span>: llm_response.choices[<span class="num">0</span>].message.content,
-    <span class="str">"context_id"</span>: <span class="str">f"zoom_</span>{<span class="var">call_id</span>}<span class="str">"</span>
+    <span class="str">"context_id"</span>: tokenized[<span class="str">"context_id"</span>],
+    <span class="str">"strict"</span>: <span class="kw">True</span>
 })
-<span class="fn">print</span>(final.json()[<span class="str">"original_text"</span>])</pre>
+final.raise_for_status()
+result = final.json()
+<span class="kw">if</span> result.get(<span class="str">"detokenization_warnings"</span>):
+    <span class="kw">raise</span> RuntimeError(<span class="str">"Unresolved tokens in LLM response"</span>)
+<span class="fn">print</span>(result[<span class="str">"original_text"</span>])</pre>
     </div>
 
     <div class="code-block" id="tab-go">
 <pre><span class="kw">import</span> <span class="str">"github.com/yemrealtanay/llm-hasher/pkg/hasher"</span>
 
-<span class="var">h</span>, err := <span class="fn">hasher</span>.New(
-    <span class="fn">hasher</span>.WithOllama(<span class="str">"http://localhost:11434"</span>, <span class="str">"llama3.2:3b"</span>),
-    <span class="fn">hasher</span>.WithVault(<span class="str">"data/vault.db"</span>, <span class="str">""</span>),
+<span class="var">h</span>, err := hasher.New(
+    hasher.WithGLiNER(<span class="str">"http://localhost:8090"</span>),
+    hasher.WithVault(<span class="str">"data/vault.db"</span>, <span class="str">""</span>),
 )
+<span class="kw">if</span> err != nil {
+    <span class="kw">return</span> err
+}
 <span class="kw">defer</span> h.Close()
 
-<span class="cm">// Tokenize</span>
-<span class="var">result</span>, err := h.<span class="fn">Tokenize</span>(ctx, transcript, <span class="str">"zoom_call_789"</span>, <span class="kw">nil</span>)
-<span class="cm">// result.Text → tokenized transcript, safe to send to any LLM</span>
-
-<span class="cm">// Detokenize after LLM response</span>
-<span class="var">original</span>, err := h.<span class="fn">Detokenize</span>(ctx, llmResponse, <span class="str">"zoom_call_789"</span>)</pre>
+result, err := h.Tokenize(ctx, transcript, <span class="str">""</span>, nil)
+<span class="kw">if</span> err != nil {
+    <span class="kw">return</span> err
+}
+<span class="cm">// Send result.Text to your LLM and use the returned context ID.</span>
+original, warnings, err := h.DetokenizeStrict(ctx, llmResponse, result.ContextID)</pre>
     </div>
 
     <div class="code-block" id="tab-curl">
@@ -889,42 +898,38 @@ curl -X POST http://localhost:<span class="num">8080</span>/v1/tokenize \
 
 <span class="cm"># Response</span>
 {
-  <span class="key">"tokenized_text"</span>: <span class="str">"Hi, my card is CREDIT_CARD_sess1_4f8a2b"</span>,
+  <span class="key">"tokenized_text"</span>: <span class="str">"Hi, my card is CREDIT_CARD_sessio_4f8a2b10"</span>,
   <span class="key">"context_id"</span>: <span class="str">"session_1"</span>,
   <span class="key">"entities"</span>: [
-    { <span class="key">"token"</span>: <span class="str">"CREDIT_CARD_sess1_4f8a2b"</span>, <span class="key">"pii_type"</span>: <span class="str">"CREDIT_CARD"</span> }
+    { <span class="key">"token"</span>: <span class="str">"CREDIT_CARD_sessio_4f8a2b10"</span>, <span class="key">"pii_type"</span>: <span class="str">"CREDIT_CARD"</span> }
   ]
 }
 
 <span class="cm"># Detokenize</span>
 curl -X POST http://localhost:<span class="num">8080</span>/v1/detokenize \
   -H <span class="str">"Content-Type: application/json"</span> \
-  -d <span class="str">'{"text":"CREDIT_CARD_sess1_4f8a2b","context_id":"session_1"}'</span></pre>
+  -d <span class="str">'{"text":"CREDIT_CARD_sessio_4f8a2b10","context_id":"session_1","strict":true}'</span></pre>
     </div>
 </section>
 
 <!-- QUICKSTART -->
 <section class="quickstart-section" id="quickstart">
     <div class="section-label">Get started</div>
-    <h2 class="section-title">Up in 60 seconds.</h2>
-    <p class="section-sub">Docker Compose handles everything — Ollama, model download, service startup.</p>
+    <h2 class="section-title">Run with Docker Compose.</h2>
+    <p class="section-sub">The default Compose stack starts llm-hasher and a private GLiNER2 detector. The first build downloads the model weights.</p>
 
     <div class="steps">
         <div class="step">
-            <div class="step-num">01 — Clone</div>
             <h3>Get the repo</h3>
-            <div class="step-code">git clone github.com/yemrealtanay/llm-hasher</div>
+            <div class="step-code">git clone https://github.com/yemrealtanay/llm-hasher.git</div>
         </div>
         <div class="step">
-            <div class="step-num">02 — Start</div>
-            <h3>One command</h3>
-            <div class="step-code">make docker-up</div>
-            <p style="margin-top: 0.75rem;">Pulls Ollama + llama3.2:3b (~2GB), starts on port 8080.</p>
+            <h3>Start GLiNER2 and llm-hasher</h3>
+            <div class="step-code">cd llm-hasher<br>docker compose up -d --build</div>
         </div>
         <div class="step">
-            <div class="step-num">03 — Verify</div>
-            <h3>Health check</h3>
-            <div class="step-code">curl localhost:8080/healthz</div>
+            <h3>Check readiness</h3>
+            <div class="step-code">curl --fail http://127.0.0.1:8080/readyz</div>
             <p style="margin-top: 0.75rem;">Returns <code style="color: var(--accent); font-family: var(--mono);">{"status":"ok"}</code></p>
         </div>
     </div>
@@ -933,14 +938,15 @@ curl -X POST http://localhost:<span class="num">8080</span>/v1/detokenize \
 <!-- CTA -->
 <section class="cta-section">
     <div class="cta-box">
-        <h2>Stop sending PII to LLMs.</h2>
-        <p>Open source, MIT license. Self-hosted. No vendor lock-in.</p>
+        <h2>Upgrade to v1.0.</h2>
+        <p>Reuse your v0.3.0 vault and key. Review the strict response and request limits before switching an existing client.</p>
+        <p>Both versions fully masked the same 27 labeled occurrences across four synthetic transcripts in a local GLiNER2 comparison.</p>
         <div class="cta-actions">
             <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank" class="btn-primary">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
                 Star on GitHub
             </a>
-            <a href="https://github.com/yemrealtanay/llm-hasher/blob/main/CONTRIBUTING.md" target="_blank" class="btn-secondary">Contribute →</a>
+            <a href="https://github.com/yemrealtanay/llm-hasher/blob/main/README.md#upgrade-to-v10" class="btn-secondary">Upgrade guide →</a>
         </div>
     </div>
 </section>

@@ -50,6 +50,9 @@ vault:
   # Use short TTLs (e.g. "1h") for one-shot LLM proxy calls.
   default_ttl: "24h"
 
+  # Optional upper limit for a new HTTP context's TTL. 0 disables the cap.
+  max_ttl: "0s"
+
   # How often to sweep and delete expired contexts.
   cleanup_interval: "1h"
 

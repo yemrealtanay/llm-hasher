@@ -2,6 +2,7 @@ package tokenizer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,18 +37,14 @@ type TokenizeResult struct {
 
 // TokenizedEntity records what was found and what token replaced it.
 type TokenizedEntity struct {
-	Token      string
-	PIIType    detector.PIIType
+	Token         string
+	PIIType       detector.PIIType
 	OriginalValue string
 }
 
 // Tokenize replaces all detected PII entities in result.Text with vault tokens.
 // contextID scopes the token mappings. expiresAt nil = no expiry.
 func (t *Tokenizer) Tokenize(ctx context.Context, result detector.DetectionResult, contextID string, expiresAt *time.Time) (TokenizeResult, error) {
-	if err := t.vault.EnsureContext(ctx, contextID, expiresAt, nil); err != nil {
-		return TokenizeResult{}, fmt.Errorf("ensure context: %w", err)
-	}
-
 	// Sort entities in reverse offset order so substitutions don't shift offsets
 	entities := make([]detector.PIIEntity, len(result.Entities))
 	copy(entities, result.Entities)
@@ -62,49 +59,34 @@ func (t *Tokenizer) Tokenize(ctx context.Context, result detector.DetectionResul
 	// before they hit the vault (avoids round trips for repeated values)
 	localCache := make(map[string]string) // piiType+":"+value → token
 
-	for _, entity := range entities {
-		cacheKey := string(entity.Type) + ":" + entity.Value
-
-		tokenVal, cached := localCache[cacheKey]
-		if !cached {
-			// Check vault for dedup
-			existing, found, err := t.vault.LookupByValue(ctx, contextID, string(entity.Type), entity.Value)
-			if err != nil {
-				return TokenizeResult{}, fmt.Errorf("vault lookup: %w", err)
-			}
-			if found {
-				tokenVal = existing.Token
-			} else {
-				// Generate new token
-				tok, err := generate(entity.Type, contextID)
+	err := t.vault.WriteContext(ctx, contextID, expiresAt, func(writer *vault.ContextWriter) error {
+		for _, entity := range entities {
+			cacheKey := string(entity.Type) + ":" + entity.Value
+			token, cached := localCache[cacheKey]
+			if !cached {
+				var err error
+				token, err = writer.TokenFor(ctx, string(entity.Type), entity.Value, func() (string, error) {
+					generated, err := generate(entity.Type, contextID)
+					return generated.Value, err
+				})
 				if err != nil {
-					return TokenizeResult{}, err
+					return err
 				}
-				tokenVal = tok.Value
-
-				// Compute value hash for dedup
-				rec := vault.TokenRecord{
-					Token:          tokenVal,
-					ContextID:      contextID,
-					PIIType:        string(entity.Type),
-					EncryptedValue: []byte(entity.Value), // vault.Store encrypts + hashes
-					ExpiresAt:      expiresAt,
-				}
-				if err := t.vault.Store(ctx, rec); err != nil {
-					return TokenizeResult{}, fmt.Errorf("vault store: %w", err)
-				}
+				localCache[cacheKey] = token
 			}
-			localCache[cacheKey] = tokenVal
+
+			// Replace spans from right to left so the remaining offsets stay valid.
+			text = text[:entity.Start] + token + text[entity.End:]
+			tokenized = append(tokenized, TokenizedEntity{
+				Token:         token,
+				PIIType:       entity.Type,
+				OriginalValue: entity.Value,
+			})
 		}
-
-		// Replace in text (byte offset replacement)
-		text = text[:entity.Start] + tokenVal + text[entity.End:]
-
-		tokenized = append(tokenized, TokenizedEntity{
-			Token:         tokenVal,
-			PIIType:       entity.Type,
-			OriginalValue: entity.Value,
-		})
+		return nil
+	})
+	if err != nil {
+		return TokenizeResult{}, fmt.Errorf("write context: %w", err)
 	}
 
 	return TokenizeResult{
@@ -117,22 +99,24 @@ func (t *Tokenizer) Tokenize(ctx context.Context, result detector.DetectionResul
 // Detokenize replaces all known tokens in text with their original values.
 // Uses Aho-Corasick-style multi-pass with fuzzy fallback.
 func (t *Tokenizer) Detokenize(ctx context.Context, text, contextID string) (string, error) {
-	records, err := t.vault.ListByContext(ctx, contextID)
+	values, err := t.vault.ListByContext(ctx, contextID)
+	if errors.Is(err, vault.ErrNotFound) {
+		return text, nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("list context tokens: %w", err)
 	}
-	if len(records) == 0 {
+	if len(values) == 0 {
 		return text, nil
 	}
 
-	// Build token→value list (and lowercase variants for fuzzy match)
-	replacements := make([]replacement, 0, len(records)*2)
-	for _, rec := range records {
-		v := rec.ValueOf()
-		replacements = append(replacements, replacement{rec.Token, v})
-		lower := strings.ToLower(rec.Token)
-		if lower != rec.Token {
-			replacements = append(replacements, replacement{lower, v})
+	// Keep accepting lowercase variants of stored tokens.
+	replacements := make([]replacement, 0, len(values)*2)
+	for token, value := range values {
+		replacements = append(replacements, replacement{token, value})
+		lower := strings.ToLower(token)
+		if lower != token {
+			replacements = append(replacements, replacement{lower, value})
 		}
 	}
 
@@ -183,4 +167,3 @@ func multiReplace(text string, replacements []replacement) string {
 	}
 	return sb.String()
 }
-

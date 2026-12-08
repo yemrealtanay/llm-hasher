@@ -42,11 +42,22 @@ func (d *Detector) detectWithGLiNER(ctx context.Context, text string) ([]PIIEnti
 		return nil, fmt.Errorf("build GLiNER request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := d.httpClient.Do(req)
+	if d.glinerAPIToken != "" {
+		req.Header.Set("Authorization", "Bearer "+d.glinerAPIToken)
+	}
+	// Keep the transcript and service credentials on the configured detector endpoint.
+	client := *d.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GLiNER request: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, ErrBusy
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GLiNER returned HTTP %d", resp.StatusCode)
 	}

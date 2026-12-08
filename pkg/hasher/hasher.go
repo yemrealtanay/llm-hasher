@@ -20,6 +20,7 @@ package hasher
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -28,6 +29,15 @@ import (
 	"github.com/yemrealtanay/llm-hasher/internal/tokenizer"
 	"github.com/yemrealtanay/llm-hasher/internal/vault"
 )
+
+// ErrContextNotFound indicates that the requested context is absent or expired.
+var ErrContextNotFound = vault.ErrNotFound
+
+// ErrDetection marks errors returned by the contextual detector.
+var ErrDetection = errors.New("contextual detection failed")
+
+// ErrDetectorBusy indicates a transient lack of detector capacity.
+var ErrDetectorBusy = detector.ErrBusy
 
 // Hasher is the main entry point for PII tokenization.
 type Hasher struct {
@@ -74,6 +84,7 @@ func New(opts ...Option) (*Hasher, error) {
 	det := detector.New(detector.Config{
 		OllamaBaseURL:       o.ollamaBaseURL,
 		GLiNERURL:           o.glinerURL,
+		GLiNERAPIToken:      o.glinerAPIToken,
 		Model:               o.ollamaModel,
 		ConfidenceThreshold: o.confidenceThreshold,
 		ChunkSize:           o.chunkSize,
@@ -103,7 +114,7 @@ func (h *Hasher) Close() error {
 // (e.g. a conversation ID, record ID). If empty, a random ID is generated
 // and returned in the result.
 //
-// expiresAt controls when the vault mappings expire. nil means no expiry.
+// expiresAt sets a new context's expiry. nil uses the configured default.
 func (h *Hasher) Tokenize(ctx context.Context, text, contextID string, expiresAt *time.Time) (TokenizeResult, error) {
 	if contextID == "" {
 		contextID = generateContextID()
@@ -116,7 +127,7 @@ func (h *Hasher) Tokenize(ctx context.Context, text, contextID string, expiresAt
 
 	detection, err := h.detector.Detect(ctx, text)
 	if err != nil {
-		return TokenizeResult{}, fmt.Errorf("detect PII: %w", err)
+		return TokenizeResult{}, fmt.Errorf("%w: %w", ErrDetection, err)
 	}
 
 	result, err := h.tokenizer.Tokenize(ctx, detection, contextID, expiresAt)
@@ -153,6 +164,7 @@ func (h *Hasher) Detokenize(ctx context.Context, text, contextID string) (string
 type DetokenizationWarning = tokenizer.DetokenizationWarning
 
 // DetokenizeStrict restores known whole tokens and reports unknown or malformed tokens.
+// It returns ErrContextNotFound when the context is absent or expired.
 func (h *Hasher) DetokenizeStrict(ctx context.Context, text, contextID string) (string, []DetokenizationWarning, error) {
 	original, warnings, err := h.tokenizer.DetokenizeStrict(ctx, text, contextID)
 	if err != nil {

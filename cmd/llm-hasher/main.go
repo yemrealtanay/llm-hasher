@@ -73,7 +73,7 @@ func run() error {
 	if cfg.Detector == config.DetectorOllama {
 		opts = append(opts, hasher.WithOllama(cfg.Ollama.BaseURL, cfg.Ollama.Model))
 	} else {
-		opts = append(opts, hasher.WithGLiNER(cfg.GLiNERURL))
+		opts = append(opts, hasher.WithGLiNER(cfg.GLiNERURL), hasher.WithGLiNERAPIToken(os.Getenv("GLINER_API_TOKEN")))
 	}
 	if len(enabledTypes) > 0 {
 		opts = append(opts, hasher.WithEnabledTypes(enabledTypes...))
@@ -85,16 +85,26 @@ func run() error {
 	}
 	defer h.Close()
 
-	// ── Expiry cleanup goroutine ───────────────────────────────────────────────
+	// Cleanup affects storage only. Reads enforce expiration independently.
 	if cfg.Vault.CleanupInterval > 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		defer func() {
+			cancel()
+			<-done
+		}()
 		go func() {
+			defer close(done)
 			ticker := time.NewTicker(cfg.Vault.CleanupInterval)
 			defer ticker.Stop()
-			for range ticker.C {
-				if err := h.ExpireOld(context.Background()); err != nil {
-					logger.Warn("expire old tokens", "error", err)
-				} else {
-					logger.Debug("expired old tokens")
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := h.ExpireOld(ctx); err != nil && ctx.Err() == nil {
+						logger.Warn("vault cleanup failed")
+					}
 				}
 			}
 		}()

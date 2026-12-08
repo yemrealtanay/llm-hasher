@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,24 +20,33 @@ import (
 
 // Server is the HTTP server.
 type Server struct {
-	httpServer *http.Server
-	hasher     *hasher.Hasher
-	logger     *slog.Logger
+	httpServer    *http.Server
+	hasher        *hasher.Hasher
+	logger        *slog.Logger
+	maxTTL        time.Duration
+	tokenizeSlots chan struct{}
 }
 
 // New creates a Server from config and a pre-built Hasher.
 func New(cfg *config.Config, h *hasher.Hasher, logger *slog.Logger) *Server {
-	s := &Server{hasher: h, logger: logger}
+	s := &Server{hasher: h, logger: logger, maxTTL: cfg.Vault.MaxTTL, tokenizeSlots: make(chan struct{}, 4)}
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.Recoverer)
 	r.Use(requestLogger(logger))
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "route not found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
+	})
 
 	r.Get("/healthz", s.handleHealthz)
 	r.Get("/readyz", s.handleReadyz)
 
 	r.Route("/v1", func(r chi.Router) {
+		if cfg.Server.APIToken != "" {
+			r.Use(requireBearer(cfg.Server.APIToken))
+		}
 		r.Post("/tokenize", s.handleTokenize)
 		r.Post("/tokenize/batch", s.handleTokenizeBatch)
 		r.Post("/detokenize", s.handleDetokenize)
@@ -65,20 +78,52 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// requestLogger is a slog-based request logging middleware.
+func requireBearer(token string) func(http.Handler) http.Handler {
+	expected := sha256.Sum256([]byte(token))
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scheme, supplied, found := strings.Cut(r.Header.Get("Authorization"), " ")
+			actual := sha256.Sum256([]byte(supplied))
+			if !found || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				writeError(w, http.StatusUnauthorized, "unauthorized", "service credentials required")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// requestLogger records server-generated metadata, including for recovered panics.
 func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			requestID := rand.Text()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			ww.Header().Set("X-Request-ID", requestID)
+			ww.Header().Set("Cache-Control", "no-store")
+
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if recovered == http.ErrAbortHandler {
+						panic(recovered)
+					}
+					log.Error("request panicked", "request_id", requestID)
+					if ww.Status() == 0 {
+						writeError(ww, http.StatusInternalServerError, "internal_error", "internal error")
+					} else {
+						panic(http.ErrAbortHandler)
+					}
+				}
+				log.Info("request",
+					"route", chi.RouteContext(r.Context()).RoutePattern(),
+					"status", ww.Status(),
+					"duration", time.Since(start).String(),
+					"request_id", requestID,
+				)
+			}()
 			next.ServeHTTP(ww, r)
-			log.Info("request",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"status", ww.Status(),
-				"duration", time.Since(start).String(),
-				"request_id", middleware.GetReqID(r.Context()),
-			)
 		})
 	}
 }

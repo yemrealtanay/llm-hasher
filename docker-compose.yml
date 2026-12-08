@@ -7,6 +7,8 @@ services:
     environment:
       GLINER_CPU_THREADS: "${GLINER_CPU_THREADS:-4}"
       GLINER_BATCH_SIZE: "${GLINER_BATCH_SIZE:-8}"
+      GLINER_API_TOKEN: "${GLINER_API_TOKEN:-}"
+      GLINER_MAX_PENDING: "${GLINER_MAX_PENDING:-16}"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/readyz', timeout=3).close()"]
       interval: 5s
@@ -24,6 +26,7 @@ services:
         required: false
     environment:
       GLINER_BASE_URL: http://gliner-detector:8090
+      GLINER_API_TOKEN: "${GLINER_API_TOKEN:-}"
     volumes:
       - "${LLM_HASHER_VAULT_DATA:-vault_data}:/app/data"
       - type: bind
