@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const systemPrompt = `You are a PII detection engine. You extract personally identifiable information from text and return ONLY valid JSON. You never explain your reasoning. You never add commentary.
@@ -48,9 +50,8 @@ type rawEntity struct {
 }
 
 // parseOllamaResponse parses and validates the LLM's JSON response.
-// It verifies each entity's value actually exists in the original text
-// to prevent hallucination issues.
-func parseOllamaResponse(body []byte, originalText string, threshold float64) ([]PIIEntity, error) {
+// It locates every verbatim occurrence of each detected value in the chunk.
+func parseOllamaResponse(body []byte, text string, threshold float64) ([]PIIEntity, error) {
 	// Strip markdown code fences if present
 	cleaned := strings.TrimSpace(stripCodeFences(string(body)))
 	if cleaned == "" || cleaned == "null" {
@@ -75,35 +76,56 @@ func parseOllamaResponse(body []byte, originalText string, threshold float64) ([
 		"PASSPORT":     PIITypePassport,
 	}
 
+	type entityKey struct {
+		piiType PIIType
+		value   string
+	}
+	seen := make(map[entityKey]struct{})
 	var entities []PIIEntity
 	for _, r := range raw {
 		piiType, ok := llmTypes[strings.ToUpper(r.Type)]
-		if !ok {
-			continue // unknown type, skip
-		}
-		if r.Confidence < threshold {
+		if !ok || r.Confidence < threshold || strings.TrimSpace(r.Value) == "" {
 			continue
 		}
-		if r.Value == "" {
+		key := entityKey{piiType, r.Value}
+		if _, ok := seen[key]; ok {
 			continue
 		}
+		seen[key] = struct{}{}
 
-		// Hallucination guard: value must appear verbatim in original text
-		idx := strings.Index(originalText, r.Value)
-		if idx == -1 {
-			continue
+		for offset := 0; offset < len(text); {
+			index := strings.Index(text[offset:], r.Value)
+			if index == -1 {
+				break
+			}
+			start := offset + index
+			end := start + len(r.Value)
+			offset = end
+			if !hasEntityBoundaries(text, start, end) {
+				continue
+			}
+			entities = append(entities, PIIEntity{
+				Type:       piiType,
+				Value:      r.Value,
+				Start:      start,
+				End:        end,
+				Confidence: r.Confidence,
+			})
 		}
-
-		entities = append(entities, PIIEntity{
-			Type:       piiType,
-			Value:      r.Value,
-			Start:      idx,
-			End:        idx + len(r.Value),
-			Confidence: r.Confidence,
-		})
 	}
 
 	return entities, nil
+}
+
+// A detected name or ID must not match inside a larger word or identifier.
+func hasEntityBoundaries(text string, start, end int) bool {
+	before, _ := utf8.DecodeLastRuneInString(text[:start])
+	after, _ := utf8.DecodeRuneInString(text[end:])
+	return !isWordRune(before) && !isWordRune(after)
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_'
 }
 
 func stripCodeFences(s string) string {
