@@ -36,10 +36,12 @@ type entityResponse struct {
 type detokenizeRequest struct {
 	Text      string `json:"text"`
 	ContextID string `json:"context_id"`
+	Strict    bool   `json:"strict,omitempty"`
 }
 
 type detokenizeResponse struct {
-	OriginalText string `json:"original_text"`
+	OriginalText string                         `json:"original_text"`
+	Warnings     []hasher.DetokenizationWarning `json:"detokenization_warnings,omitempty"`
 }
 
 type batchTokenizeRequest struct {
@@ -160,14 +162,20 @@ func (s *Server) handleDetokenize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	original, err := s.hasher.Detokenize(r.Context(), req.Text, req.ContextID)
+	var resp detokenizeResponse
+	var err error
+	if req.Strict {
+		resp.OriginalText, resp.Warnings, err = s.hasher.DetokenizeStrict(r.Context(), req.Text, req.ContextID)
+	} else {
+		resp.OriginalText, err = s.hasher.Detokenize(r.Context(), req.Text, req.ContextID)
+	}
 	if err != nil {
 		s.logger.Error("detokenize failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, errResponse{Error: err.Error()})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, detokenizeResponse{OriginalText: original})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleDeleteContext(w http.ResponseWriter, r *http.Request) {

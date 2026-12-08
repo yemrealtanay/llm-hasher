@@ -9,10 +9,15 @@ import (
 	"github.com/yemrealtanay/llm-hasher/internal/detector"
 )
 
+const (
+	tokenContextLength = 6
+	tokenRandomBytes   = 4
+)
+
 // Token represents a generated replacement token.
 //
 // Format: {ENTITY_TYPE}_{CONTEXT_SHORT}_{RANDOM_HEX}
-// Example: CREDIT_CARD_a1b2c3_4f8a2b
+// Example: CREDIT_CARD_a1b2c3_4f8a2b10
 type Token struct {
 	Value      string
 	EntityType detector.PIIType
@@ -21,7 +26,7 @@ type Token struct {
 
 // generate creates a new unique token for the given PII type and context.
 func generate(piiType detector.PIIType, contextID string) (Token, error) {
-	randBytes := make([]byte, 4)
+	randBytes := make([]byte, tokenRandomBytes)
 	if _, err := rand.Read(randBytes); err != nil {
 		return Token{}, fmt.Errorf("generate token random: %w", err)
 	}
@@ -49,12 +54,12 @@ func sanitizeContextShort(contextID string) string {
 		} else if r >= 'A' && r <= 'Z' {
 			out.WriteRune(r + 32) // lowercase
 		}
-		if out.Len() >= 6 {
+		if out.Len() >= tokenContextLength {
 			break
 		}
 	}
 	// Pad with zeros if shorter than 6
-	for out.Len() < 6 {
+	for out.Len() < tokenContextLength {
 		out.WriteRune('0')
 	}
 	return out.String()
