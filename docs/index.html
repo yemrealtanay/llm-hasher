@@ -362,6 +362,49 @@
             font-size: 1rem;
         }
 
+        .release-section {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 0 2.5rem 4rem;
+        }
+
+        .release-section .section-sub {
+            max-width: 680px;
+            margin-bottom: 1.5rem;
+        }
+
+        .benchmark-table {
+            width: 100%;
+            border: 1px solid var(--border);
+            border-collapse: collapse;
+            background: var(--bg2);
+            text-align: left;
+            font-size: 0.9rem;
+        }
+
+        .benchmark-table caption {
+            color: var(--muted);
+            text-align: left;
+            margin-bottom: 0.75rem;
+        }
+
+        .benchmark-table th, .benchmark-table td {
+            padding: 0.75rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .benchmark-table tbody th { font-weight: 500; }
+        .benchmark-table td { white-space: nowrap; }
+        .benchmark-table strong { color: var(--accent); }
+
+        .section-note {
+            margin-top: 1rem;
+            color: var(--muted);
+            font-size: 0.85rem;
+        }
+
+        .section-note a { color: var(--accent); }
+
         /* ── FEATURES ── */
         .features-section {
             max-width: 1100px;
@@ -556,6 +599,8 @@
         }
 
         .step-code {
+            overflow-wrap: anywhere;
+            white-space: pre-wrap;
             font-family: var(--mono);
             font-size: 0.78rem;
             color: var(--accent);
@@ -650,7 +695,7 @@
             nav { padding: 1rem 1.25rem; }
             .nav-links { display: none; }
             .hero { padding: 4rem 1.25rem 3rem; }
-            .flow-section, .demo-section, .features-section,
+            .release-section, .flow-section, .demo-section, .features-section,
             .pii-section, .code-section, .quickstart-section, .cta-section { padding-left: 1.25rem; padding-right: 1.25rem; }
             .transform-grid { grid-template-columns: 1fr; }
             .arrow-box { transform: rotate(90deg); }
@@ -668,6 +713,7 @@
 <nav>
     <a class="nav-logo" href="#"><span>🔏 </span>llm-hasher</a>
     <ul class="nav-links">
+        <li><a href="#v030">What’s new</a></li>
         <li><a href="#how-it-works">How it works</a></li>
         <li><a href="#features">Features</a></li>
         <li><a href="#quickstart">Quickstart</a></li>
@@ -677,10 +723,10 @@
 
 <!-- HERO -->
 <section class="hero">
-    <div class="hero-badge">Open Source · MIT License · v0.1.0</div>
+    <div class="hero-badge">v0.3.0 · Open Source · MIT License</div>
     <h1>Your LLM never needs<br>to see <em>real PII.</em></h1>
     <p class="hero-sub">
-        Privacy-first tokenization middleware for LLM pipelines. Strip sensitive data before it reaches any API. Restore originals on the way back. Local detection, encrypted vault, zero cloud dependency.
+        Privacy-first tokenization middleware for LLM pipelines. Strip sensitive data before it reaches any API. Restore originals on the way back. Self-hosted GLiNER2-PII by default, with Ollama available as an option.
     </p>
     <div class="hero-actions">
         <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank" class="btn-primary">
@@ -690,7 +736,37 @@
         <a href="#quickstart" class="btn-secondary">
             Quick Start →
         </a>
+        <a href="https://github.com/yemrealtanay/llm-hasher/releases/tag/v0.3.0" class="btn-secondary">
+            v0.3.0 release notes
+        </a>
     </div>
+</section>
+
+<!-- RELEASE -->
+<section class="release-section" id="v030">
+    <h2 class="section-title">What changed in v0.3.0</h2>
+    <p class="section-sub">GLiNER2-PII now handles contextual detection by default and batches long transcript windows on CPU. Ollama remains available, and existing integrations can keep using the same HTTP API and SQLite vault.</p>
+    <table class="benchmark-table">
+        <caption>Railway staging comparison on synthetic transcripts</caption>
+        <thead>
+            <tr><th scope="col">Measure</th><th scope="col">Ollama</th><th scope="col">GLiNER2</th></tr>
+        </thead>
+        <tbody>
+            <tr>
+                <th scope="row">Distinct long transcripts, median tokenize time</th>
+                <td>11.39 s</td><td><strong>4.51 s</strong></td>
+            </tr>
+            <tr>
+                <th scope="row">Same long transcript repeated, median tokenize time</th>
+                <td><strong>2.58 s</strong></td><td>4.72 s</td>
+            </tr>
+            <tr>
+                <th scope="row">Expected PII occurrences masked</th>
+                <td>48/63</td><td><strong>63/63</strong></td>
+            </tr>
+        </tbody>
+    </table>
+    <p class="section-note">GLiNER2 cut median tokenize time by about 60% across three distinct transcripts of roughly 980 words. Ollama was faster when it could reuse its prompt cache for the identical input. Masking coverage counts labeled occurrences across six synthetic fixtures run three times each.</p>
 </section>
 
 <!-- FLOW -->
@@ -698,7 +774,7 @@
     <div class="flow-box">
         <div class="flow-diagram"><span class="dim">your app</span>  ──►  <span class="hl">POST /v1/tokenize</span>  ──►  llm-hasher  ──►  <span class="hl">tokenized text</span>
             │
-            <span class="ok">detects PII locally</span>  (Ollama, no cloud)
+            <span class="ok">detects PII locally</span>  (regex + GLiNER2 by default)
             <span class="ok">stores in encrypted vault</span>  (AES-256-GCM)
 
             <span class="dim">your app</span>  ──►  <span class="warn">[LLM call with tokenized text]</span>   ← <span class="hl">real PII never sent</span>
@@ -748,12 +824,12 @@
         <div class="feature">
             <div class="feature-icon">🔍</div>
             <h3>Hybrid detection</h3>
-            <p>Regex for structured types (cards, IBANs, emails). Local Ollama for contextual types (names, addresses, national IDs). Best of both.</p>
+            <p>Regex detects structured types such as cards, IBANs, and emails. GLiNER2-PII detects contextual types such as names and addresses.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🏠</div>
             <h3>100% local</h3>
-            <p>Detection runs on your own infra via Ollama. Raw data never leaves your network — not even for the detection step.</p>
+            <p>GLiNER2 and Ollama both run on your infrastructure, so you can detect PII without sending raw text to an external detection service.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🔐</div>
@@ -767,8 +843,8 @@
         </div>
         <div class="feature">
             <div class="feature-icon">⚡</div>
-            <h3>Parallel processing</h3>
-            <p>Large texts chunked and processed in parallel goroutines. Single-pass Aho-Corasick detokenization.</p>
+            <h3>Long transcripts</h3>
+            <p>Overlapping windows preserve context across chunk boundaries. GLiNER2 processes windows in batches.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">📦</div>
@@ -791,7 +867,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">PERSON_NAME</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Context</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">EMAIL</span>
@@ -799,7 +875,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">HOME_ADDRESS</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Context</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">PHONE_NUMBER</span>
@@ -807,7 +883,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">NATIONAL_ID</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> SSN, TC Kimlik, NIN…</span>
+            <span class="pii-method"><span class="method-badge llm">Context</span> SSN, TC Kimlik, NIN…</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">BANK_ACCOUNT</span>
@@ -815,7 +891,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">PASSPORT</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Context</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">IP_ADDRESS</span>
@@ -823,7 +899,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">DATE_OF_BIRTH</span>
-            <span class="pii-method"><span class="method-badge llm">LLM</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">Context</span> GLiNER2</span>
         </div>
     </div>
 </section>
@@ -868,7 +944,7 @@
 <pre><span class="kw">import</span> <span class="str">"github.com/yemrealtanay/llm-hasher/pkg/hasher"</span>
 
 <span class="var">h</span>, err := <span class="fn">hasher</span>.New(
-    <span class="fn">hasher</span>.WithOllama(<span class="str">"http://localhost:11434"</span>, <span class="str">"llama3.2:3b"</span>),
+    <span class="fn">hasher</span>.WithGLiNER(<span class="str">"http://localhost:8090"</span>),
     <span class="fn">hasher</span>.WithVault(<span class="str">"data/vault.db"</span>, <span class="str">""</span>),
 )
 <span class="kw">defer</span> h.Close()
@@ -906,28 +982,30 @@ curl -X POST http://localhost:<span class="num">8080</span>/v1/detokenize \
 <!-- QUICKSTART -->
 <section class="quickstart-section" id="quickstart">
     <div class="section-label">Get started</div>
-    <h2 class="section-title">Up in 60 seconds.</h2>
-    <p class="section-sub">Docker Compose handles everything — Ollama, model download, service startup.</p>
+    <h2 class="section-title">Run with GLiNER2.</h2>
+    <p class="section-sub">Docker Compose starts llm-hasher and the CPU-based GLiNER2 detector. The first build downloads about 1.2 GB of model weights.</p>
 
     <div class="steps">
         <div class="step">
             <div class="step-num">01 — Clone</div>
             <h3>Get the repo</h3>
-            <div class="step-code">git clone github.com/yemrealtanay/llm-hasher</div>
+            <pre class="step-code">git clone --branch v0.3.0 https://github.com/yemrealtanay/llm-hasher.git
+cd llm-hasher</pre>
         </div>
         <div class="step">
             <div class="step-num">02 — Start</div>
             <h3>One command</h3>
-            <div class="step-code">make docker-up</div>
-            <p style="margin-top: 0.75rem;">Pulls Ollama + llama3.2:3b (~2GB), starts on port 8080.</p>
+            <pre class="step-code">docker compose up -d --build</pre>
+            <p style="margin-top: 0.75rem;">The API listens on 127.0.0.1:8080.</p>
         </div>
         <div class="step">
             <div class="step-num">03 — Verify</div>
-            <h3>Health check</h3>
-            <div class="step-code">curl localhost:8080/healthz</div>
+            <h3>Check readiness</h3>
+            <pre class="step-code">curl --fail http://127.0.0.1:8080/readyz</pre>
             <p style="margin-top: 0.75rem;">Returns <code style="color: var(--accent); font-family: var(--mono);">{"status":"ok"}</code></p>
         </div>
     </div>
+    <p class="section-note">Using Ollama? Follow the <a href="https://github.com/yemrealtanay/llm-hasher/blob/v0.3.0/README.md#docker-compose-with-ollama">Ollama setup</a> or the <a href="https://github.com/yemrealtanay/llm-hasher/blob/v0.3.0/README.md#upgrade-from-v02x">v0.2.x upgrade guide</a>.</p>
 </section>
 
 <!-- CTA -->
