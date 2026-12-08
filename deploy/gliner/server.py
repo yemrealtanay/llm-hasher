@@ -20,7 +20,10 @@ MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
 
 class Detector:
-    def __init__(self, model_path: str, threads: int):
+    def __init__(self, model_path: str, threads: int, batch_size: int):
+        if batch_size < 1:
+            raise ValueError("GLINER_BATCH_SIZE must be a positive integer")
+        self.batch_size = batch_size
         torch.set_num_threads(threads)
         self.model = AutoExtractor.from_pretrained(model_path, map_location="cpu")
         self.lock = Lock()
@@ -36,7 +39,7 @@ class Detector:
                 threshold=threshold,
                 chunk_size=192,
                 chunk_overlap=48,
-                batch_size=4,
+                batch_size=self.batch_size,
                 include_confidence=True,
                 include_spans=True,
             )
@@ -134,11 +137,14 @@ class DetectorServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    threads = int(os.environ.get("GLINER_CPU_THREADS", "4"))
+    batch_size = int(os.environ.get("GLINER_BATCH_SIZE", "4"))
     detector = Detector(
         model_path=os.environ.get("GLINER_MODEL_DIR", "/opt/gliner-model"),
-        threads=int(os.environ.get("GLINER_CPU_THREADS", "4")),
+        threads=threads,
+        batch_size=batch_size,
     )
     port = int(os.environ.get("PORT", "8090"))
     with DetectorServer(port, detector) as server:
-        print(f"GLiNER ready on port {port}", flush=True)
+        print(f"GLiNER ready on port {port} (cpu_threads={threads}, batch_size={batch_size})", flush=True)
         server.serve_forever()

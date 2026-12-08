@@ -31,6 +31,14 @@ the top-level YAML setting `gliner_url`. The Railway staging config reads it fro
 `GLINER_BASE_URL`. Omitting it selects Ollama. An unavailable selected detector
 fails tokenization without returning a partially masked response.
 
+## Compare GLiNER batch sizes
+
+Set `GLINER_BATCH_SIZE` on `gliner-detector` and redeploy it for each measurement.
+The default is `4`. The startup log prints the effective batch size and CPU
+thread count. To compare `2`, `4`, and `8`, hold `GLINER_CPU_THREADS` at `8` and
+send the same transcripts to the same hasher. Record tokenization latency and
+compare the original spans and PII types. Token strings vary between contexts.
+
 ## Compare with the Ollama baseline
 
 Tunnel to each hasher on a separate localhost port. Send the same labeled
