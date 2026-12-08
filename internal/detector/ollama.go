@@ -15,8 +15,8 @@ type Detector struct {
 	ollamaURL   string
 	model       string
 	threshold   float64
-	chunkSize   int    // max words per LLM chunk
-	numParallel int    // max concurrent Ollama requests
+	chunkSize   int // max words per LLM chunk
+	numParallel int // max concurrent Ollama requests
 	enabled     map[PIIType]bool
 	httpClient  *http.Client
 }
@@ -90,7 +90,7 @@ func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, er
 	var llmEntities []PIIEntity
 	if needsLLM && maskedText != "" {
 		var err error
-		llmEntities, err = d.detectWithLLM(ctx, maskedText, text)
+		llmEntities, err = d.detectWithLLM(ctx, maskedText)
 		if err != nil {
 			return DetectionResult{}, fmt.Errorf("llm detection: %w", err)
 		}
@@ -103,7 +103,7 @@ func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, er
 }
 
 // detectWithLLM runs Ollama detection, chunking large texts in parallel.
-func (d *Detector) detectWithLLM(ctx context.Context, maskedText, originalText string) ([]PIIEntity, error) {
+func (d *Detector) detectWithLLM(ctx context.Context, maskedText string) ([]PIIEntity, error) {
 	chunks := splitIntoChunks(maskedText, d.chunkSize)
 	if len(chunks) == 0 {
 		return nil, nil
@@ -130,9 +130,12 @@ func (d *Detector) detectWithLLM(ctx context.Context, maskedText, originalText s
 				return
 			}
 
-			// Re-map offsets from maskedText chunk to originalText positions
-			adjusted := adjustOffsets(entities, originalText, chunk.startOffset)
-			results[i] = result{entities: adjusted}
+			// Regex masking preserves byte lengths, so each chunk offset maps directly to the source.
+			for j := range entities {
+				entities[j].Start += chunk.startOffset
+				entities[j].End += chunk.startOffset
+			}
+			results[i] = result{entities: entities}
 		}(i, chunk)
 	}
 	wg.Wait()
@@ -190,7 +193,7 @@ type chunkInfo struct {
 	startOffset int
 }
 
-// splitIntoChunks splits text into sentence-boundary chunks of ~chunkSize words,
+// splitIntoChunks returns verbatim chunks of up to chunkSize words,
 // with a 50-word overlap to avoid missing PII that straddles a boundary.
 func splitIntoChunks(text string, chunkSize int) []chunkInfo {
 	words := strings.Fields(text)
@@ -213,10 +216,9 @@ func splitIntoChunks(text string, chunkSize int) []chunkInfo {
 		if end > len(words) {
 			end = len(words)
 		}
-		chunkWords := words[start:end]
-		chunkText := strings.Join(chunkWords, " ")
 		byteStart := offsets[start]
-		chunks = append(chunks, chunkInfo{text: chunkText, startOffset: byteStart})
+		byteEnd := offsets[end-1] + len(words[end-1])
+		chunks = append(chunks, chunkInfo{text: text[byteStart:byteEnd], startOffset: byteStart})
 		if end == len(words) {
 			break
 		}
@@ -238,31 +240,6 @@ func wordOffsets(text string, words []string) []int {
 		}
 	}
 	return offsets
-}
-
-// adjustOffsets re-finds each entity in the originalText starting near chunkOffset.
-func adjustOffsets(entities []PIIEntity, originalText string, chunkOffset int) []PIIEntity {
-	adjusted := make([]PIIEntity, 0, len(entities))
-	for _, e := range entities {
-		searchFrom := chunkOffset
-		if searchFrom < 0 {
-			searchFrom = 0
-		}
-		idx := strings.Index(originalText[searchFrom:], e.Value)
-		if idx == -1 {
-			// Fall back to full-text search
-			idx = strings.Index(originalText, e.Value)
-			if idx == -1 {
-				continue // not found in original — hallucination
-			}
-			e.Start = idx
-		} else {
-			e.Start = searchFrom + idx
-		}
-		e.End = e.Start + len(e.Value)
-		adjusted = append(adjusted, e)
-	}
-	return adjusted
 }
 
 // maskEntities replaces found entity values with spaces so the LLM
