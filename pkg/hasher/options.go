@@ -12,6 +12,7 @@ type Option func(*options)
 
 type options struct {
 	ollamaBaseURL       string
+	glinerURL           string
 	ollamaModel         string
 	ollamaTimeout       time.Duration
 	confidenceThreshold float64
@@ -26,6 +27,7 @@ type options struct {
 
 func defaultOptions() options {
 	return options{
+		glinerURL:           "http://localhost:8090",
 		ollamaBaseURL:       "http://localhost:11434",
 		ollamaModel:         "llama3.2:3b",
 		ollamaTimeout:       20 * time.Second,
@@ -37,20 +39,26 @@ func defaultOptions() options {
 	}
 }
 
-// WithOllama sets the Ollama base URL and model.
+// WithOllama selects Ollama and sets its base URL and model.
 func WithOllama(baseURL, model string) Option {
 	return func(o *options) {
+		o.glinerURL = ""
 		o.ollamaBaseURL = baseURL
 		o.ollamaModel = model
 	}
 }
 
-// WithOllamaTimeout sets the per-request Ollama timeout.
+// WithGLiNER selects a private GLiNER service for contextual PII detection.
+func WithGLiNER(baseURL string) Option {
+	return func(o *options) { o.glinerURL = baseURL }
+}
+
+// WithOllamaTimeout sets the per-request contextual detector timeout.
 func WithOllamaTimeout(d time.Duration) Option {
 	return func(o *options) { o.ollamaTimeout = d }
 }
 
-// WithConfidenceThreshold sets the minimum confidence for LLM-detected PII.
+// WithConfidenceThreshold sets the minimum confidence for contextual PII.
 func WithConfidenceThreshold(t float64) Option {
 	return func(o *options) { o.confidenceThreshold = t }
 }
@@ -81,7 +89,7 @@ func WithDefaultTTL(d time.Duration) Option {
 	return func(o *options) { o.defaultTTL = d }
 }
 
-// WithHTTPClient sets a custom HTTP client for Ollama requests.
+// WithHTTPClient sets a custom HTTP client for contextual detector requests.
 func WithHTTPClient(c *http.Client) Option {
 	return func(o *options) { o.httpClient = c }
 }

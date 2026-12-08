@@ -73,6 +73,7 @@ func New(opts ...Option) (*Hasher, error) {
 
 	det := detector.New(detector.Config{
 		OllamaBaseURL:       o.ollamaBaseURL,
+		GLiNERURL:           o.glinerURL,
 		Model:               o.ollamaModel,
 		ConfidenceThreshold: o.confidenceThreshold,
 		ChunkSize:           o.chunkSize,

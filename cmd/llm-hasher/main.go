@@ -51,7 +51,7 @@ func run() error {
 
 	logger.Info("starting llm-hasher",
 		"config", cfgPath,
-		"ollama_model", cfg.Ollama.Model,
+		"detector", cfg.Detector,
 		"vault_db", cfg.Vault.DBPath,
 	)
 
@@ -63,13 +63,17 @@ func run() error {
 	}
 
 	opts := []hasher.Option{
-		hasher.WithOllama(cfg.Ollama.BaseURL, cfg.Ollama.Model),
 		hasher.WithOllamaTimeout(cfg.Ollama.Timeout),
 		hasher.WithConfidenceThreshold(cfg.Ollama.ConfidenceThreshold),
 		hasher.WithChunking(cfg.Ollama.ChunkSize, cfg.Ollama.NumParallel),
 		hasher.WithVault(cfg.Vault.DBPath, cfg.Vault.KeyFile),
 		hasher.WithDefaultTTL(cfg.Vault.DefaultTTL),
 		hasher.WithHTTPClient(&http.Client{Timeout: cfg.Ollama.Timeout}),
+	}
+	if cfg.Detector == config.DetectorOllama {
+		opts = append(opts, hasher.WithOllama(cfg.Ollama.BaseURL, cfg.Ollama.Model))
+	} else {
+		opts = append(opts, hasher.WithGLiNER(cfg.GLiNERURL))
 	}
 	if len(enabledTypes) > 0 {
 		opts = append(opts, hasher.WithEnabledTypes(enabledTypes...))

@@ -67,7 +67,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := s.hasher.Ping(ctx); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, errResponse{Error: "ollama unreachable: " + err.Error()})
+		writeJSON(w, http.StatusServiceUnavailable, errResponse{Error: "detector not ready: " + err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
