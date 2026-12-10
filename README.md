@@ -367,6 +367,10 @@ and GLiNER to protect `/detect`. Health endpoints remain available to probes.
 
 ### Performance
 
+With GLiNER2, `/v1/tokenize/batch` groups contextual detection across the
+request's texts. The detector uses 256-word chunks with a 24-word overlap.
+Inputs fully handled by regex skip contextual inference.
+
 Measure the first call and repeated calls separately on your own transcripts.
 Detection latency depends on the backend, input length, batch size, and
 available CPU. Check both missed PII and unexpected masks before changing
