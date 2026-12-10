@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 var errGLiNERBatchUnsupported = errors.New("GLiNER batch endpoint is unavailable")
@@ -64,11 +65,20 @@ func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]Bat
 		return nil, false
 	}
 
-	regexEntities := make([][]PIIEntity, len(texts))
-	masked := make([]string, len(texts))
+	results := make([]BatchDetection, len(texts))
+	positions := make([]int, 0, len(texts))
+	masked := make([]string, 0, len(texts))
 	for i, text := range texts {
-		regexEntities[i] = detectWithRegex(text, d.enabled)
-		masked[i] = maskEntities(text, regexEntities[i])
+		entities := detectWithRegex(text, d.enabled)
+		results[i].Result = DetectionResult{Text: text, Entities: entities}
+		prepared := maskEntities(text, entities)
+		if strings.TrimSpace(prepared) != "" {
+			positions = append(positions, i)
+			masked = append(masked, prepared)
+		}
+	}
+	if len(masked) == 0 {
+		return results, true
 	}
 
 	payload := struct {
@@ -84,24 +94,20 @@ func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]Bat
 		// Keep the same public API usable with older detector deployments.
 		return nil, false
 	}
-	if err == nil && len(response.Entities) != len(texts) {
-		err = fmt.Errorf("GLiNER returned %d result lists for %d texts", len(response.Entities), len(texts))
+	if err == nil && len(response.Entities) != len(masked) {
+		err = fmt.Errorf("GLiNER returned %d result lists for %d texts", len(response.Entities), len(masked))
 	}
-	results := make([]BatchDetection, len(texts))
-	for i, text := range texts {
+	for j, i := range positions {
 		if err != nil {
 			results[i].Err = err
 			continue
 		}
-		entities, validationErr := d.validateGLiNEREntities(masked[i], response.Entities[i])
+		entities, validationErr := d.validateGLiNEREntities(masked[j], response.Entities[j])
 		if validationErr != nil {
 			results[i].Err = validationErr
 			continue
 		}
-		results[i].Result = DetectionResult{
-			Text:     text,
-			Entities: deduplicateEntities(append(regexEntities[i], entities...)),
-		}
+		results[i].Result.Entities = deduplicateEntities(append(results[i].Result.Entities, entities...))
 	}
 	return results, true
 }

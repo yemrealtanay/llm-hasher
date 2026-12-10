@@ -36,6 +36,11 @@ and per-item vault transactions stay the same. With an older detector that
 returns HTTP 404 for the batch route, the hasher still uses individual `/detect`
 calls. Deploying the detector first allows both versions of the hasher to work.
 
+Regex matches are replaced with spaces before contextual detection to preserve
+byte offsets. Inputs with only whitespace left after this pass skip the detector.
+Explicitly labeled passport numbers, national ID numbers and formatted SSNs can
+be found by regex. The contextual detector still handles other forms of those types.
+
 ## Library and standalone server
 
 The Go library exposes `hasher.WithGLiNER(baseURL)`. The standalone server accepts
