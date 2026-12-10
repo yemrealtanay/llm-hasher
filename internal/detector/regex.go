@@ -9,10 +9,12 @@ type regexRule struct {
 	Type       PIIType
 	Pattern    *regexp.Regexp
 	ValueGroup int
+	Valid      func(string) bool
 }
 
 const bankSpace = `[ \t\x{00a0}\x{202f}]`
-const bankLabelSeparator = bankSpace + `*(?:is\b` + bankSpace + `*)?[:=#-]?` + bankSpace + `*`
+const labelSeparator = bankSpace + `*(?:is\b` + bankSpace + `*)?[:=#-]?` + bankSpace + `*`
+const identifierEnd = `(?:$|[^\p{L}\p{N}_-])`
 
 var regexRules = []regexRule{
 	{
@@ -23,6 +25,22 @@ var regexRules = []regexRule{
 	{
 		Type:    PIITypeEmail,
 		Pattern: regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`),
+	},
+	{
+		Type:       PIITypePassport,
+		Pattern:    regexp.MustCompile(`(?i)\bpassport[ \t]+(?:number|no)\b\.?` + labelSeparator + `([a-z0-9]{7,9})` + identifierEnd),
+		ValueGroup: 1,
+		Valid:      containsDigit,
+	},
+	{
+		Type:       PIITypeNationalID,
+		Pattern:    regexp.MustCompile(`(?i)\bnational[ \t]+(?:id|identification)[ \t]+(?:number|no)\b\.?` + labelSeparator + `([0-9]{7,14})` + identifierEnd),
+		ValueGroup: 1,
+	},
+	{
+		Type:       PIITypeNationalID,
+		Pattern:    regexp.MustCompile(`(?i)\b(?:ssn|social[ \t]+security[ \t]+number)\b` + labelSeparator + `([0-9]{3}-[0-9]{2}-[0-9]{4})` + identifierEnd),
+		ValueGroup: 1,
 	},
 	{
 		Type: PIITypeBankAccount,
@@ -37,12 +55,12 @@ var regexRules = []regexRule{
 	{
 		Type: PIITypeBankAccount,
 		// Match the label for context and replace only the sort code.
-		Pattern:    regexp.MustCompile(`(?i)\bsort` + bankSpace + `+code\b` + bankLabelSeparator + `([0-9]{2}(?:` + bankSpace + `*-?` + bankSpace + `*[0-9]{2}){2})\b`),
+		Pattern:    regexp.MustCompile(`(?i)\bsort` + bankSpace + `+code\b` + labelSeparator + `([0-9]{2}(?:` + bankSpace + `*-?` + bankSpace + `*[0-9]{2}){2})\b`),
 		ValueGroup: 1,
 	},
 	{
 		Type:       PIITypeBankAccount,
-		Pattern:    regexp.MustCompile(`(?i)\b(?:account` + bankSpace + `+(?:number\b|no\b\.?)|a/c\b)` + bankLabelSeparator + `([0-9](?:` + bankSpace + `*[0-9]){7})\b`),
+		Pattern:    regexp.MustCompile(`(?i)\b(?:account` + bankSpace + `+(?:number\b|no\b\.?)|a/c\b)` + labelSeparator + `([0-9](?:` + bankSpace + `*[0-9]){7})\b`),
 		ValueGroup: 1,
 	},
 	{
@@ -74,6 +92,9 @@ func detectWithRegex(text string, enabledTypes map[PIIType]bool) []PIIEntity {
 		for _, match := range rule.Pattern.FindAllStringSubmatchIndex(matchText, -1) {
 			start, end := match[2*rule.ValueGroup], match[2*rule.ValueGroup+1]
 			value := text[start:end]
+			if rule.Valid != nil && !rule.Valid(value) {
+				continue
+			}
 			// Basic sanity: credit cards need at least 15 digits
 			if rule.Type == PIITypeCreditCard && len(extractDigits(value)) < 15 {
 				continue
@@ -93,6 +114,15 @@ func detectWithRegex(text string, enabledTypes map[PIIType]bool) []PIIEntity {
 	}
 
 	return deduplicateEntities(entities)
+}
+
+func containsDigit(value string) bool {
+	for i := range len(value) {
+		if value[i] >= '0' && value[i] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func extractDigits(s string) string {

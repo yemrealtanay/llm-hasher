@@ -98,7 +98,7 @@ func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, er
 	}
 
 	var contextualEntities []PIIEntity
-	if needsContextualDetector && maskedText != "" {
+	if needsContextualDetector && strings.TrimSpace(maskedText) != "" {
 		var err error
 		if d.glinerURL != "" {
 			contextualEntities, err = d.detectWithGLiNER(ctx, maskedText)
