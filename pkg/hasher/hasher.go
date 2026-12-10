@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/yemrealtanay/llm-hasher/internal/detector"
@@ -55,6 +56,19 @@ type TokenizeResult struct {
 	ContextID string
 	// Entities describes each piece of PII that was found and tokenized.
 	Entities []DetectedEntity
+}
+
+// BatchItem is one text and its vault context settings.
+type BatchItem struct {
+	Text      string
+	ContextID string
+	ExpiresAt *time.Time
+}
+
+// BatchResult holds one item's tokenization result or error.
+type BatchResult struct {
+	Result TokenizeResult
+	Err    error
 }
 
 // DetectedEntity describes one tokenized PII entity.
@@ -116,20 +130,62 @@ func (h *Hasher) Close() error {
 //
 // expiresAt sets a new context's expiry. nil uses the configured default.
 func (h *Hasher) Tokenize(ctx context.Context, text, contextID string, expiresAt *time.Time) (TokenizeResult, error) {
-	if contextID == "" {
-		contextID = generateContextID()
-	}
-
-	if expiresAt == nil && h.opts.defaultTTL > 0 {
-		t := time.Now().Add(h.opts.defaultTTL)
-		expiresAt = &t
-	}
-
+	expiresAt = h.resolveExpiry(expiresAt)
 	detection, err := h.detector.Detect(ctx, text)
 	if err != nil {
 		return TokenizeResult{}, fmt.Errorf("%w: %w", ErrDetection, err)
 	}
+	return h.writeDetection(ctx, detection, contextID, expiresAt)
+}
 
+// TokenizeBatch detects all texts in one model batch when supported, then writes
+// each item in its own vault transaction. Results follow input order.
+func (h *Hasher) TokenizeBatch(ctx context.Context, items []BatchItem) []BatchResult {
+	texts := make([]string, len(items))
+	expiries := make([]*time.Time, len(items))
+	for i, item := range items {
+		texts[i] = item.Text
+		expiries[i] = h.resolveExpiry(item.ExpiresAt)
+	}
+	detections, supported := h.detector.DetectGLiNERBatch(ctx, texts)
+	results := make([]BatchResult, len(items))
+	if !supported {
+		var wg sync.WaitGroup
+		for i, item := range items {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[i].Result, results[i].Err = h.Tokenize(ctx, item.Text, item.ContextID, expiries[i])
+			}()
+		}
+		wg.Wait()
+		return results
+	}
+	for i, item := range items {
+		if detections[i].Err != nil {
+			results[i].Err = fmt.Errorf("%w: %w", ErrDetection, detections[i].Err)
+			continue
+		}
+		// SQLite already serializes writes. Avoid making items contend for its writer.
+		results[i].Result, results[i].Err = h.writeDetection(
+			ctx, detections[i].Result, item.ContextID, expiries[i],
+		)
+	}
+	return results
+}
+
+func (h *Hasher) resolveExpiry(expiresAt *time.Time) *time.Time {
+	if expiresAt == nil && h.opts.defaultTTL > 0 {
+		expiry := time.Now().Add(h.opts.defaultTTL)
+		return &expiry
+	}
+	return expiresAt
+}
+
+func (h *Hasher) writeDetection(ctx context.Context, detection detector.DetectionResult, contextID string, expiresAt *time.Time) (TokenizeResult, error) {
+	if contextID == "" {
+		contextID = generateContextID()
+	}
 	result, err := h.tokenizer.Tokenize(ctx, detection, contextID, expiresAt)
 	if err != nil {
 		return TokenizeResult{}, fmt.Errorf("tokenize: %w", err)

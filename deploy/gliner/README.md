@@ -29,6 +29,13 @@ continues to run the existing regex rules and vault code. The confidence thresho
 starts at the existing 0.7 for comparison. These are scores from different models
 and must be calibrated independently if the PoC proceeds.
 
+The hasher's `/v1/tokenize/batch` groups contextual detection for up to 16 texts
+in one private `/detect/batch` call. GLiNER2 batches chunks across those texts
+and returns one result list per text in input order. The public hasher response
+and per-item vault transactions stay the same. With an older detector that
+returns HTTP 404 for the batch route, the hasher still uses individual `/detect`
+calls. Deploying the detector first allows both versions of the hasher to work.
+
 ## Library and standalone server
 
 The Go library exposes `hasher.WithGLiNER(baseURL)`. The standalone server accepts

@@ -18,6 +18,7 @@ LABELS = {
     "PASSPORT": "passport_number",
 }
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_BATCH_TEXTS = 16
 
 
 class Detector:
@@ -29,13 +30,15 @@ class Detector:
         self.model = AutoExtractor.from_pretrained(model_path, map_location="cpu")
         self.lock = Lock()
 
-    def detect(self, text: str, types: list[str], threshold: float) -> list[dict]:
-        if not text.strip():
-            return []
+    def detect_batch(self, texts: list[str], types: list[str], threshold: float) -> list[list[dict]]:
+        entities_by_text: list[list[dict]] = [[] for _ in texts]
+        documents = [(index, text) for index, text in enumerate(texts) if text.strip()]
+        if not documents:
+            return entities_by_text
 
         with self.lock:
-            result = self.model.extract_entities_long(
-                text,
+            results = self.model.batch_extract_entities_long(
+                [text for _, text in documents],
                 [LABELS[pii_type] for pii_type in types],
                 threshold=threshold,
                 chunk_size=192,
@@ -45,6 +48,12 @@ class Detector:
                 include_spans=True,
             )
 
+        for (index, text), result in zip(documents, results, strict=True):
+            entities_by_text[index] = self.document_entities(text, types, threshold, result["entities"])
+        return entities_by_text
+
+    @staticmethod
+    def document_entities(text: str, types: list[str], threshold: float, result: dict) -> list[dict]:
         # GLiNER gives Python character offsets. llm-hasher uses UTF-8 byte offsets.
         byte_offsets = [0]
         for character in text:
@@ -52,7 +61,7 @@ class Detector:
 
         entities = []
         for pii_type in types:
-            for entity in result["entities"].get(LABELS[pii_type], []):
+            for entity in result.get(LABELS[pii_type], []):
                 start, end = entity["start"], entity["end"]
                 if not (0 <= start < end <= len(text)) or text[start:end] != entity["text"]:
                     raise ValueError("Invalid model span")
@@ -86,7 +95,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path != "/detect":
+        if self.path not in ("/detect", "/detect/batch"):
             self.reply(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
 
@@ -106,6 +115,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.server.pending.release()
 
     def detect_and_reply(self) -> None:
+        is_batch = self.path == "/detect/batch"
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
             if content_length > MAX_REQUEST_BYTES:
@@ -114,9 +124,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             if content_length <= 0:
                 raise ValueError("Missing request body")
             payload = json.loads(self.rfile.read(content_length))
-            text, types, threshold = payload["text"], payload["types"], payload["threshold"]
+            texts = payload["texts"] if is_batch else [payload["text"]]
+            types, threshold = payload["types"], payload["threshold"]
             if (
-                not isinstance(text, str)
+                not isinstance(texts, list)
+                or not 1 <= len(texts) <= MAX_BATCH_TEXTS
+                or not all(isinstance(text, str) for text in texts)
                 or not isinstance(types, list)
                 or not types
                 or not all(isinstance(pii_type, str) and pii_type in LABELS for pii_type in types)
@@ -129,14 +142,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            entities = self.server.detector.detect(text, types, threshold)
+            entities = self.server.detector.detect_batch(texts, types, threshold)
         except Exception as error:
             # Errors can contain input text. Log the exception type only.
             print(f"Detection failed: {type(error).__name__}", flush=True)
             self.reply(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detection failed"})
             return
 
-        self.reply(HTTPStatus.OK, {"entities": entities})
+        self.reply(HTTPStatus.OK, {"entities": entities if is_batch else entities[0]})
 
     def log_message(self, format, *args) -> None:
         pass

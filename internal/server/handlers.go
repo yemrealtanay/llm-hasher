@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -127,7 +126,7 @@ func (s *Server) handleTokenizeBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "batch_too_large", "batch may contain at most 16 items")
 		return
 	}
-	expiries := make([]*time.Time, len(req.Items))
+	items := make([]hasher.BatchItem, len(req.Items))
 	for i, item := range req.Items {
 		if item.Text == "" {
 			writeError(w, http.StatusBadRequest, "invalid_request", "text is required")
@@ -138,7 +137,7 @@ func (s *Server) handleTokenizeBatch(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, errResponse{Error: err.Error(), Code: "invalid_ttl"})
 			return
 		}
-		expiries[i] = expiry
+		items[i] = hasher.BatchItem{Text: item.Text, ContextID: item.ContextID, ExpiresAt: expiry}
 	}
 	if !s.acquireTokenize(w) {
 		return
@@ -146,32 +145,15 @@ func (s *Server) handleTokenizeBatch(w http.ResponseWriter, r *http.Request) {
 	defer func() { <-s.tokenizeSlots }()
 
 	results := make([]tokenizeResponse, len(req.Items))
-	errs := make([]error, len(req.Items))
-
-	var wg sync.WaitGroup
-	for i, item := range req.Items {
-		wg.Add(1)
-		go func(i int, item tokenizeRequest) {
-			defer wg.Done()
-			result, err := s.hasher.Tokenize(r.Context(), item.Text, item.ContextID, expiries[i])
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			results[i] = tokenizeResponse{
-				TokenizedText: result.Text,
-				ContextID:     result.ContextID,
-				Entities:      toEntityResponses(result.Entities),
-			}
-		}(i, item)
-	}
-	wg.Wait()
-
-	// Collect first error
-	for _, err := range errs {
-		if err != nil {
-			writeOperationError(w, err)
+	for i, item := range s.hasher.TokenizeBatch(r.Context(), items) {
+		if item.Err != nil {
+			writeOperationError(w, item.Err)
 			return
+		}
+		results[i] = tokenizeResponse{
+			TokenizedText: item.Result.Text,
+			ContextID:     item.Result.ContextID,
+			Entities:      toEntityResponses(item.Result.Entities),
 		}
 	}
 
