@@ -39,6 +39,9 @@ detector records if it falls back to individual calls.
 - `outcome=client_disconnected` means socket I/O failed after the client
   disconnected. `attempted_http_status` shows the response the detector tried to
   send, if any. `outcome=capacity_reached` identifies an admission rejection.
+- `outcome=client_disconnected_before_inference` means a queued request had
+  already lost its connection when it acquired the model lock. The detector
+  skips inference and logs `queue_wait_ms` with a null `inference_ms`.
 
 The detector records the document and character counts, timings and statuses.
 It does not include transcript text, prompts, entities or tokens.

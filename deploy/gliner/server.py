@@ -2,7 +2,9 @@ import hmac
 import json
 import os
 import re
+import select
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +40,10 @@ class DetectionTiming:
     error_type: str | None = None
 
 
+class ClientDisconnectedBeforeInference(Exception):
+    """The detector no longer has a client to return a result to."""
+
+
 class Detector:
     def __init__(self, model_path: str, threads: int, batch_size: int):
         if batch_size < 1:
@@ -48,7 +54,12 @@ class Detector:
         self.lock = Lock()
 
     def detect_batch(
-        self, texts: list[str], types: list[str], threshold: float, timing: DetectionTiming
+        self,
+        texts: list[str],
+        types: list[str],
+        threshold: float,
+        timing: DetectionTiming,
+        ensure_client_connected: Callable[[], None],
     ) -> list[list[dict]]:
         entities_by_text: list[list[dict]] = [[] for _ in texts]
         documents = [(index, text) for index, text in enumerate(texts) if text.strip()]
@@ -58,6 +69,7 @@ class Detector:
         queued_at = perf_counter()
         with self.lock:
             timing.queue_wait_ms = elapsed_ms(queued_at)
+            ensure_client_connected()
             inference_started_at = perf_counter()
             try:
                 results = self.model.batch_extract_entities_long(
@@ -148,6 +160,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 outcome = "success" if status == HTTPStatus.OK else "error"
             finally:
                 self.server.pending.release()
+        except ClientDisconnectedBeforeInference:
+            outcome = "client_disconnected_before_inference"
         except (BrokenPipeError, ConnectionResetError):
             outcome = "client_disconnected"
             raise
@@ -165,6 +179,27 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "inference_ms": timing.inference_ms,
                 "error_type": timing.error_type,
             }), flush=True)
+
+    def ensure_client_connected(self) -> None:
+        # The request body is already read. A zero-byte peek means the peer
+        # closed its write side. The hasher keeps it open while awaiting a reply.
+        poller = select.poll()
+        poller.register(self.connection, select.POLLIN)
+        if not poller.poll(0):
+            return
+
+        # A readiness notification must never make the model lock wait on I/O.
+        timeout = self.connection.gettimeout()
+        try:
+            self.connection.setblocking(False)
+            if not self.connection.recv(1, socket.MSG_PEEK):
+                raise ClientDisconnectedBeforeInference
+        except BlockingIOError:
+            return
+        except ConnectionError:
+            raise ClientDisconnectedBeforeInference from None
+        finally:
+            self.connection.settimeout(timeout)
 
     def detect(self, timing: DetectionTiming) -> tuple[HTTPStatus, dict]:
         is_batch = self.path == "/detect/batch"
@@ -194,7 +229,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         timing.document_count = len(texts)
         timing.input_chars = sum(len(text) for text in texts)
         try:
-            entities = self.server.detector.detect_batch(texts, types, threshold, timing)
+            entities = self.server.detector.detect_batch(
+                texts, types, threshold, timing, self.ensure_client_connected
+            )
+        except ClientDisconnectedBeforeInference:
+            raise
         except Exception as error:
             # Errors can contain input text. Log the exception type only.
             timing.error_type = type(error).__name__
