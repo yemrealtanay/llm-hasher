@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/yemrealtanay/llm-hasher/internal/requestid"
 )
 
 var errGLiNERBatchUnsupported = errors.New("GLiNER batch endpoint is unavailable")
@@ -112,7 +116,27 @@ func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]Bat
 	return results, true
 }
 
-func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result any) error {
+func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result any) (callErr error) {
+	var status int
+	id := requestid.FromContext(ctx)
+	if id != "" {
+		startedAt := time.Now()
+		defer func() {
+			outcome := "success"
+			switch {
+			case errors.Is(callErr, context.Canceled):
+				outcome = "canceled"
+			case errors.Is(callErr, context.DeadlineExceeded):
+				outcome = "deadline_exceeded"
+			case callErr != nil:
+				outcome = "error"
+			}
+			slog.InfoContext(ctx, "gliner_request",
+				"request_id", id, "route", path, "status", status,
+				"duration_ms", time.Since(startedAt).Milliseconds(), "outcome", outcome,
+			)
+		}()
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode GLiNER request: %w", err)
@@ -122,6 +146,9 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 		return fmt.Errorf("build GLiNER request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if id != "" {
+		req.Header.Set(requestid.Header, id)
+	}
 	if d.glinerAPIToken != "" {
 		req.Header.Set("Authorization", "Bearer "+d.glinerAPIToken)
 	}
@@ -135,6 +162,7 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 		return fmt.Errorf("GLiNER request: %w", err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusTooManyRequests {
 		return ErrBusy
 	}

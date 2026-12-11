@@ -24,6 +24,27 @@ hasher if context mappings must survive replacement. The detector image contains
 the pinned model and runs inference offline. The hasher's `/readyz` checks the
 selected detector.
 
+## Diagnose detector latency
+
+Match the hasher's `request_id` (also returned as `X-Request-ID`) with
+`gliner_detection` in the detector logs. One hasher request can produce multiple
+detector records if it falls back to individual calls.
+
+- `queue_wait_ms` measures the wait for the model lock.
+- `inference_ms` measures the batch model call, including chunk processing.
+- `total_ms` measures detector handling through the response write. The hasher
+  records end-to-end `duration_ms` in `request` and the detector round trip in
+  `gliner_request`. A `gliner_request` status of 0 means no HTTP response
+  headers were received.
+- `outcome=client_disconnected` means socket I/O failed after the client
+  disconnected. `attempted_http_status` shows the response the detector tried to
+  send, if any. `outcome=capacity_reached` identifies an admission rejection.
+
+The detector records the document and character counts, timings and statuses.
+It does not include transcript text, prompts, entities or tokens.
+
+## Detection compatibility
+
 The detector returns UTF-8 byte spans. The Go service validates those spans and
 continues to run the existing regex rules and vault code. The confidence threshold
 starts at the existing 0.7 for comparison. These are scores from different models

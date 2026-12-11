@@ -1,10 +1,13 @@
 import hmac
 import json
 import os
+import re
 import socket
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import BoundedSemaphore, Lock
+from time import perf_counter
 
 import torch
 from gliner2 import AutoExtractor
@@ -19,6 +22,20 @@ LABELS = {
 }
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MAX_BATCH_TEXTS = 16
+REQUEST_ID_PATTERN = re.compile(r"[A-Z2-7]{26}")
+
+
+def elapsed_ms(start: float) -> float:
+    return round((perf_counter() - start) * 1000, 2)
+
+
+@dataclass
+class DetectionTiming:
+    document_count: int | None = None
+    input_chars: int | None = None
+    queue_wait_ms: float | None = None
+    inference_ms: float | None = None
+    error_type: str | None = None
 
 
 class Detector:
@@ -30,23 +47,31 @@ class Detector:
         self.model = AutoExtractor.from_pretrained(model_path, map_location="cpu")
         self.lock = Lock()
 
-    def detect_batch(self, texts: list[str], types: list[str], threshold: float) -> list[list[dict]]:
+    def detect_batch(
+        self, texts: list[str], types: list[str], threshold: float, timing: DetectionTiming
+    ) -> list[list[dict]]:
         entities_by_text: list[list[dict]] = [[] for _ in texts]
         documents = [(index, text) for index, text in enumerate(texts) if text.strip()]
         if not documents:
             return entities_by_text
 
+        queued_at = perf_counter()
         with self.lock:
-            results = self.model.batch_extract_entities_long(
-                [text for _, text in documents],
-                [LABELS[pii_type] for pii_type in types],
-                threshold=threshold,
-                chunk_size=256,
-                chunk_overlap=24,
-                batch_size=self.batch_size,
-                include_confidence=True,
-                include_spans=True,
-            )
+            timing.queue_wait_ms = elapsed_ms(queued_at)
+            inference_started_at = perf_counter()
+            try:
+                results = self.model.batch_extract_entities_long(
+                    [text for _, text in documents],
+                    [LABELS[pii_type] for pii_type in types],
+                    threshold=threshold,
+                    chunk_size=256,
+                    chunk_overlap=24,
+                    batch_size=self.batch_size,
+                    include_confidence=True,
+                    include_spans=True,
+                )
+            finally:
+                timing.inference_ms = elapsed_ms(inference_started_at)
 
         for (index, text), result in zip(documents, results, strict=True):
             entities_by_text[index] = self.document_entities(text, types, threshold, result["entities"])
@@ -105,22 +130,48 @@ class RequestHandler(BaseHTTPRequestHandler):
         ):
             self.reply(HTTPStatus.UNAUTHORIZED, {"error": "service credentials required"})
             return
-        if not self.server.pending.acquire(blocking=False):
-            self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "detector capacity reached"})
-            return
-
+        started_at = perf_counter()
+        request_id = self.headers.get("X-Request-ID", "")
+        timing = DetectionTiming()
+        status = None
+        outcome = "error"
         try:
-            self.detect_and_reply()
-        finally:
-            self.server.pending.release()
+            if not self.server.pending.acquire(blocking=False):
+                status = HTTPStatus.SERVICE_UNAVAILABLE
+                outcome = "capacity_reached"
+                self.reply(status, {"error": "detector capacity reached"})
+                return
 
-    def detect_and_reply(self) -> None:
+            try:
+                status, payload = self.detect(timing)
+                self.reply(status, payload)
+                outcome = "success" if status == HTTPStatus.OK else "error"
+            finally:
+                self.server.pending.release()
+        except (BrokenPipeError, ConnectionResetError):
+            outcome = "client_disconnected"
+            raise
+        finally:
+            print(json.dumps({
+                "message": "gliner_detection",
+                "request_id": request_id if REQUEST_ID_PATTERN.fullmatch(request_id) else None,
+                "route": self.path,
+                "outcome": outcome,
+                "attempted_http_status": status,
+                "total_ms": elapsed_ms(started_at),
+                "document_count": timing.document_count,
+                "input_chars": timing.input_chars,
+                "queue_wait_ms": timing.queue_wait_ms,
+                "inference_ms": timing.inference_ms,
+                "error_type": timing.error_type,
+            }), flush=True)
+
+    def detect(self, timing: DetectionTiming) -> tuple[HTTPStatus, dict]:
         is_batch = self.path == "/detect/batch"
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
             if content_length > MAX_REQUEST_BYTES:
-                self.reply(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
-                return
+                return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"}
             if content_length <= 0:
                 raise ValueError("Missing request body")
             payload = json.loads(self.rfile.read(content_length))
@@ -138,18 +189,19 @@ class RequestHandler(BaseHTTPRequestHandler):
             ):
                 raise ValueError("Invalid detection parameters")
         except (ValueError, KeyError, TypeError):
-            self.reply(HTTPStatus.BAD_REQUEST, {"error": "invalid detection request"})
-            return
+            return HTTPStatus.BAD_REQUEST, {"error": "invalid detection request"}
 
+        timing.document_count = len(texts)
+        timing.input_chars = sum(len(text) for text in texts)
         try:
-            entities = self.server.detector.detect_batch(texts, types, threshold)
+            entities = self.server.detector.detect_batch(texts, types, threshold, timing)
         except Exception as error:
             # Errors can contain input text. Log the exception type only.
-            print(f"Detection failed: {type(error).__name__}", flush=True)
-            self.reply(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detection failed"})
-            return
+            timing.error_type = type(error).__name__
+            print(f"Detection failed: {timing.error_type}", flush=True)
+            return HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detection failed"}
 
-        self.reply(HTTPStatus.OK, {"entities": entities if is_batch else entities[0]})
+        return HTTPStatus.OK, {"entities": entities if is_batch else entities[0]}
 
     def log_message(self, format, *args) -> None:
         pass

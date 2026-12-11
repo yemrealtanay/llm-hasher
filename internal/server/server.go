@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/yemrealtanay/llm-hasher/internal/config"
+	"github.com/yemrealtanay/llm-hasher/internal/requestid"
 	"github.com/yemrealtanay/llm-hasher/pkg/hasher"
 )
 
@@ -101,7 +102,7 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			requestID := rand.Text()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			ww.Header().Set("X-Request-ID", requestID)
+			ww.Header().Set(requestid.Header, requestID)
 			ww.Header().Set("Cache-Control", "no-store")
 
 			defer func() {
@@ -116,14 +117,16 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 						panic(http.ErrAbortHandler)
 					}
 				}
+				duration := time.Since(start)
 				log.Info("request",
 					"route", chi.RouteContext(r.Context()).RoutePattern(),
 					"status", ww.Status(),
-					"duration", time.Since(start).String(),
+					"duration", duration.String(),
+					"duration_ms", duration.Milliseconds(),
 					"request_id", requestID,
 				)
 			}()
-			next.ServeHTTP(ww, r)
+			next.ServeHTTP(ww, r.WithContext(requestid.WithContext(r.Context(), requestID)))
 		})
 	}
 }
