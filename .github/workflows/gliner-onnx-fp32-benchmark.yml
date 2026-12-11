@@ -1,4 +1,4 @@
-name: GLiNER2 FP32 ONNX benchmark (x86_64)
+name: GLiNER2 HTTP concurrency benchmark (x86_64)
 
 "on":
   push:
@@ -14,22 +14,60 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          repository: Iceberg-Digital-Team/llm-hasher
+          ref: 76de074dd6df7dbf9bba7e484bff2b3cc1e504ca
           persist-credentials: false
-      - name: Build the detector image and benchmark dependencies
-        shell: bash
-        run: |
-          docker build --pull --platform linux/amd64 -f deploy/gliner/Dockerfile -t gliner-onnx-base .
-          docker build --platform linux/amd64 -t gliner-onnx-benchmark - <<'DOCKER'
-          FROM gliner-onnx-base
-          USER root
-          RUN pip install --no-cache-dir --only-binary=:all: onnx==1.20.1 onnxruntime==1.24.3
-          USER 10001:10001
-          DOCKER
-      - name: Compare PyTorch and ONNX FP32 encoders on synthetic transcripts
+
+      - name: Verify runner and build the tested fork commit
         shell: bash
         run: |
           test "$(uname -m)" = x86_64
-          docker run --pull never --rm -i --network none --cpus 4 -e BENCH_THREADS=4 --entrypoint python gliner-onnx-benchmark -u - <<'PY'
+          test "$(git rev-parse HEAD)" = 76de074dd6df7dbf9bba7e484bff2b3cc1e504ca
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+          docker build --platform linux/amd64 -f deploy/gliner/Dockerfile -t llm-hasher-gliner:onnx-feature-pytorch .
+          docker build --platform linux/amd64 -f deploy/gliner/Dockerfile --build-arg GLINER_ENCODER_BACKEND=onnx -t llm-hasher-gliner:onnx-feature-ort .
+          docker build --platform linux/amd64 -t llm-hasher:onnx-feature . ||
+            docker build --platform linux/amd64 -t llm-hasher:onnx-feature .
+
+      - name: Compare real HTTP tokenize and strict detokenize under 1, 2 and 4 clients
+        shell: bash
+        env:
+          BENCH_THREADS: "4"
+          BENCH_CPUS: "4"
+          BENCH_TRANSCRIPT_CHARS: "60000"
+          BENCH_CONCURRENCY: "1,2,4"
+        run: |
+          set -euo pipefail
+
+          bench_dir=$(mktemp -d)
+          network="gliner-onnx-check-$$"
+          detector_name="${network}-detector"
+          hasher_name="${network}-hasher"
+          cleanup() {
+            docker rm -f "$hasher_name" "$detector_name" >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+            rm -f "$bench_dir"/config.yaml "$bench_dir"/check.py "$bench_dir"/pytorch.jsonl "$bench_dir"/onnx.jsonl "$bench_dir"/pytorch.detector "$bench_dir"/onnx.detector
+            rmdir "$bench_dir"
+          }
+          trap cleanup EXIT
+
+          cat > "$bench_dir/config.yaml" <<'CONFIG'
+          server:
+            host: "[::]"
+            port: 8080
+            read_timeout: "30s"
+            write_timeout: "5m"
+          detector: gliner
+          gliner_url: "http://detector:8090"
+          ollama:
+            timeout: "4m"
+          vault:
+            db_path: "/app/data/vault.sqlite"
+            key_file: "/app/data/vault.key"
+            default_ttl: "20m"
+          CONFIG
+          cat > "$bench_dir/check.py" <<'PY'
+
           import json
           import random
           import statistics
@@ -103,193 +141,210 @@ jobs:
               return [SYSTEM, text[:size]], expected
 
 
+          import hashlib
           import os
-          import platform
-          import tempfile
+          import re
+          import sys
+          import threading
+          import urllib.error
+          import urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          backend, size, all_levels = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+          levels = [int(x) for x in all_levels.split(",")]
+          texts, annotations = fixture(size)
+          entity_types = {"full_name":"PERSON_NAME","address":"HOME_ADDRESS","national_id_number":"NATIONAL_ID",
+                          "date_of_birth":"DATE_OF_BIRTH","passport_number":"PASSPORT"}
+          expected = {(i, lo, hi, entity_types[label]) for i, lo, hi, label in annotations}
+          base_url = "http://hasher:8080"
+
+
+          def open_request(path, data=None, method=None, timeout=260):
+              http_request = urllib.request.Request(
+                  base_url + path,
+                  data=json.dumps(data, ensure_ascii=False).encode("utf-8") if data is not None else None,
+                  headers={"Content-Type":"application/json"},
+                  method=method,
+              )
+              with urllib.request.urlopen(http_request, timeout=timeout) as response:
+                  content = response.read()
+                  return response.status, json.loads(content) if content else None, response.headers.get("X-Request-ID")
+
+
+          def wait_ready():
+              end = time.monotonic() + 110
+              while time.monotonic() < end:
+                  try:
+                      if open_request("/readyz", timeout=3)[0] == 200:
+                          return
+                  except (OSError, urllib.error.URLError):
+                      time.sleep(1)
+              raise RuntimeError("llm-hasher readiness timed out")
+
+
+          def restore(text, context_id):
+              status, decoded, _ = open_request("/v1/detokenize", {"text":text, "context_id":context_id, "strict":True})
+              assert status == 200 and not decoded.get("detokenization_warnings")
+              return decoded["original_text"]
+
+
+          def close_context(context_id):
+              assert open_request("/v1/contexts/" + context_id, method="DELETE")[0] == 204
+
+
+          def verify_document(index, original, item):
+              masked = item["tokenized_text"]
+              context_id = item["context_id"]
+              assert restore(masked, context_id) == original
+              entities = {entity["token"]:entity["pii_type"] for entity in item.get("entities", [])}
+              if not entities:
+                  assert masked == original
+                  return set()
+              sep = " <<GLINER-BENCHMARK-SEPARATOR>> "
+              tokens = sorted(entities, key=len, reverse=True)
+              values = restore(sep.join(tokens), context_id).split(sep)
+              assert len(values) == len(tokens)
+              values = dict(zip(tokens, values, strict=True))
+              pattern = "|".join(re.escape(token) for token in tokens)
+              spans = set()
+              source_position, masked_position = 0, 0
+              for match in re.finditer(pattern, masked):
+                  token = match.group()
+                  unchanged = masked[masked_position:match.start()]
+                  assert original[source_position:source_position + len(unchanged)] == unchanged
+                  start = source_position + len(unchanged)
+                  end = start + len(values[token])
+                  assert original[start:end] == values[token]
+                  spans.add((index, start, end, entities[token]))
+                  source_position, masked_position = end, match.end()
+              assert original[source_position:] == masked[masked_position:]
+              return spans
+
+
+          def starts_with_barrier(barrier):
+              barrier.wait(timeout=15)
+              start = time.perf_counter()
+              status, result, request_id = open_request("/v1/tokenize/batch", {"items":[{"text":text} for text in texts]})
+              assert status == 200 and request_id and len(result["items"]) == len(texts)
+              return time.perf_counter() - start, request_id, result["items"]
+
+
+          def fully_covers(span, found):
+              doc, lo, hi, _ = span
+              return all(any(d == doc and start <= point < end for d, start, end, _ in found) for point in range(lo, hi))
+
+
+          wait_ready()
+          warm_text = "My full name is Alice Bennett, and I live at 14 Orchard Road, Bristol."
+          _, warm, _ = open_request("/v1/tokenize", {"text":warm_text})
+          try:
+              assert len(verify_document(0, warm_text, warm)) >= 1
+          finally:
+              close_context(warm["context_id"])
+          try:
+              restore(warm["tokenized_text"], warm["context_id"])
+              raise AssertionError("Deleted context returned a strict response")
+          except urllib.error.HTTPError as error:
+              assert error.code == 404 and json.loads(error.read())["code"] == "context_not_found"
+
+          seen_contexts = set()
+          baseline = None
+          print(json.dumps({"kind":"fixture","backend":backend,"transcript_chars":size,"total_chars":sum(map(len,texts)),
+                            "sha256":hashlib.sha256(json.dumps(texts,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()}),flush=True)
+
+          for workers in levels:
+              barrier = threading.Barrier(workers)
+              with ThreadPoolExecutor(max_workers=workers) as pool:
+                  jobs = [pool.submit(starts_with_barrier, barrier) for _ in range(workers)]
+                  wave = [job.result() for job in jobs]
+              for _, _, items in wave:
+                  found = set()
+                  for index, (original, item) in enumerate(zip(texts, items, strict=True)):
+                      context_id = item["context_id"]
+                      assert context_id not in seen_contexts
+                      seen_contexts.add(context_id)
+                      try:
+                          found.update(verify_document(index, original, item))
+                      finally:
+                          close_context(context_id)
+                  if baseline is None:
+                      baseline = found
+                  assert found == baseline, "masking output changed under concurrency"
+              fingerprint = hashlib.sha256(json.dumps(sorted(baseline)).encode()).hexdigest()
+              print(json.dumps({
+                  "kind":"wave","backend":backend,"clients":workers,
+                  "seconds":[round(run[0], 3) for run in wave],
+                  "request_ids":[run[1] for run in wave],"spans":len(baseline),"annotations":len(expected),
+                  "typed_exact":len(expected & baseline),
+                  "fully_covered":sum(fully_covers(span, baseline) for span in expected),
+                  "span_hash":fingerprint,"strict_roundtrips":workers*len(texts),
+              }),flush=True)
+
+          PY
+          chmod 644 "$bench_dir/config.yaml" "$bench_dir/check.py"
+
+          docker network create --internal "$network" >/dev/null
+          for backend in pytorch onnx; do
+            detector_image="llm-hasher-gliner:onnx-feature-pytorch"
+            if [[ "$backend" = onnx ]]; then detector_image="llm-hasher-gliner:onnx-feature-ort"; fi
+            docker run -d --pull never --name "$detector_name" --network "$network" --network-alias detector \
+              --cpus "${BENCH_CPUS:-4}" -e "GLINER_CPU_THREADS=${BENCH_THREADS:-4}" -e GLINER_BATCH_SIZE=8 "$detector_image" >/dev/null
+            docker run -d --pull never --name "$hasher_name" --network "$network" --network-alias hasher \
+              --tmpfs /app/data:uid=65532,gid=65532,mode=0700 \
+              --mount "type=bind,source=$bench_dir/config.yaml,target=/app/configs/config.yaml,readonly" llm-hasher:onnx-feature >/dev/null
+
+            if ! docker run --rm --pull never --network "$network" --entrypoint python \
+              --mount "type=bind,source=$bench_dir/check.py,target=/benchmark.py,readonly" llm-hasher-gliner:onnx-feature-pytorch \
+              -u /benchmark.py "$backend" "${BENCH_TRANSCRIPT_CHARS:-60000}" "${BENCH_CONCURRENCY:-1,2,4}" | tee "$bench_dir/$backend.jsonl"; then
+                docker logs "$detector_name" >&2
+                docker logs "$hasher_name" >&2
+                exit 1
+            fi
+            docker logs "$detector_name" > "$bench_dir/$backend.detector" 2>&1
+            grep -F "encoder_backend=$backend)" "$bench_dir/$backend.detector"
+            docker rm -f "$hasher_name" "$detector_name" >/dev/null
+          done
+
+          python3 - "$bench_dir" <<'PY'
+          import collections
+          import json
+          import statistics
+          import sys
           from pathlib import Path
 
-          import numpy as np
-          import onnxruntime as ort
-          import torch
-          from gliner2 import AutoExtractor
+          root = Path(sys.argv[1])
+          trials = collections.defaultdict(dict)
+          for mode in ("pytorch", "onnx"):
+              rows = [json.loads(line) for line in (root / (mode + ".jsonl")).read_text().splitlines()]
+              detector_events = {}
+              for line in (root / (mode + ".detector")).read_text().splitlines():
+                  if not line.startswith("{"):
+                      continue
+                  event = json.loads(line)
+                  if event.get("message") == "gliner_detection":
+                      detector_events[event.get("request_id")] = event
+              for row in rows:
+                  if row["kind"] != "wave":
+                      continue
+                  detector = [detector_events[request_id] for request_id in row["request_ids"]]
+                  assert all(e["outcome"] == "success" and e["inference_ms"] is not None for e in detector), detector
+                  trials[row["clients"]][mode] = (row, detector)
 
-
-          class EncoderGraph(torch.nn.Module):
-              def __init__(self, encoder):
-                  super().__init__()
-                  self.encoder = encoder
-
-              def forward(self, input_ids, attention_mask):
-                  return self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-
-
-          def probe_inputs(batch_size, sequence_length, vocab_size):
-              generator = torch.Generator().manual_seed(batch_size + sequence_length)
-              input_ids = torch.randint(
-                  0, vocab_size, (batch_size, sequence_length), generator=generator, dtype=torch.long,
-              )
-              attention_mask = torch.ones_like(input_ids)
-              attention_mask[0, -(sequence_length // 4):] = 0
-              return input_ids, attention_mask
-
-
-          class OnnxEncoder:
-              def __init__(self, encoder, path, threads):
-                  graph = EncoderGraph(encoder).eval()
-                  vocab_size = encoder.get_input_embeddings().num_embeddings
-                  example = probe_inputs(2, 128, vocab_size)
-                  with torch.inference_mode():
-                      torch.onnx.export(
-                          graph,
-                          example,
-                          path,
-                          opset_version=17,
-                          dynamo=False,
-                          input_names=["input_ids", "attention_mask"],
-                          output_names=["last_hidden_state"],
-                          dynamic_axes={
-                              "input_ids": {0: "batch", 1: "sequence"},
-                              "attention_mask": {0: "batch", 1: "sequence"},
-                              "last_hidden_state": {0: "batch", 1: "sequence"},
-                          },
-                      )
-                  options = ort.SessionOptions()
-                  options.intra_op_num_threads = threads
-                  options.inter_op_num_threads = 1
-                  options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-                  options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                  options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-                  self.session = ort.InferenceSession(path, sess_options=options, providers=["CPUExecutionProvider"])
-                  assert self.session.get_providers() == ["CPUExecutionProvider"]
-                  for batch_size, sequence_length in ((1, 73), (2, 128), (4, 301), (8, 420)):
-                      inputs = probe_inputs(batch_size, sequence_length, vocab_size)
-                      with torch.inference_mode():
-                          torch_output = graph(*inputs)
-                          onnx_output = self.encode(*inputs)
-                      assert torch_output.dtype == onnx_output.dtype == torch.float32
-                      assert torch_output.shape == onnx_output.shape
-                      max_abs_diff = (torch_output - onnx_output).abs().max().item()
-                      torch.testing.assert_close(onnx_output, torch_output, atol=0.0003, rtol=0.001)
-                      print(json.dumps({"kind":"encoder_check","batch":batch_size,"sequence":sequence_length,
-                                        "max_abs_diff":max_abs_diff}), flush=True)
-
-              def encode(self, input_ids, attention_mask):
-                  output, = self.session.run(
-                      ["last_hidden_state"],
-                      {
-                          "input_ids": np.ascontiguousarray(input_ids.detach().numpy(), dtype=np.int64),
-                          "attention_mask": np.ascontiguousarray(attention_mask.detach().numpy(), dtype=np.int64),
-                      },
-                  )
-                  return torch.from_numpy(output)
-
-          import hashlib
-
-          threads = int(os.environ.get("BENCH_THREADS", "4"))
-          torch.set_num_threads(threads)
-          machine = platform.machine()
-          minimal = os.environ.get("BENCH_MINIMAL") == "1"
-          assert machine == "x86_64" or minimal, f"the benchmark requires native x86_64, got {machine}"
-          cpu_lines = Path("/proc/cpuinfo").read_text().splitlines()
-          cpu_model = next((line.split(":", 1)[1].strip() for line in cpu_lines if line.startswith("model name")), machine)
-          print(json.dumps({
-              "kind":"environment", "cpu":cpu_model, "architecture":machine, "cpu_count":len(os.sched_getaffinity(0)),
-              "torch":torch.__version__, "onnxruntime":ort.__version__, "threads":threads,
-              "batch_size":8, "chunk_size":256, "overlap":24, "provider":"CPUExecutionProvider",
-              "onnx_scope":"encoder_only", "span_and_decoding":"PyTorch FP32",
-          }), flush=True)
-
-          model = AutoExtractor.from_pretrained("/opt/gliner-model", map_location="cpu").eval()
-          assert all(p.dtype == torch.float32 for p in model.parameters())
-          torch_encode = model.encode_tokens
-          opts = dict(threshold=.7, chunk_size=256, chunk_overlap=24, batch_size=8,
-                      include_confidence=True, include_spans=True)
-
-
-          class TimedEncoder:
-              def __init__(self, encode):
-                  self.encode = encode
-                  self.calls = 0
-                  self.seconds = 0.0
-
-              def __call__(self, batch, hidden_states=None):
-                  assert hidden_states is None
-                  start = time.perf_counter()
-                  result = self.encode(batch)
-                  self.seconds += time.perf_counter() - start
-                  self.calls += 1
-                  return result
-
-
-          def run(name, encode, inputs, expected, size, trial):
-              timed = TimedEncoder(encode)
-              model.encode_tokens = timed
-              start = time.perf_counter()
-              response = model.batch_extract_entities_long(inputs, LABELS, **opts)
-              elapsed = time.perf_counter() - start
-              assert len(response) == len(inputs)
-              assert timed.calls > 0
-              found = set()
-              for doc, result in enumerate(response):
-                  for entity_type, entities in result["entities"].items():
-                      for entity in entities:
-                          lo, hi = entity["start"], entity["end"]
-                          assert 0 <= lo < hi <= len(inputs[doc]) and inputs[doc][lo:hi] == entity["text"]
-                          found.add((doc, lo, hi, entity_type))
-
-              def covered(span):
-                  doc, lo, hi, _ = span
-                  return all(any(d == doc and start <= pos < end for d, start, end, _ in found) for pos in range(lo, hi))
-              hit = {span for span in expected if covered(span)}
+          for n, by_backend in sorted(trials.items()):
+              pt, pt_detector = by_backend["pytorch"]
+              ort, ort_detector = by_backend["onnx"]
+              assert pt["span_hash"] == ort["span_hash"], (pt, ort)
               print(json.dumps({
-                  "kind":"trial", "model":name, "size":size, "trial":trial,
-                  "sec":round(elapsed,4), "encoder_s":round(timed.seconds,4), "encoder_calls":timed.calls,
-                  "expected":len(expected), "typed_exact":len(expected & found),
-                  "fully_covered":len(hit), "total_spans":len(found),
-              }), flush=True)
-              return elapsed, timed.seconds, timed.calls, found, hit
-
-
-          with tempfile.TemporaryDirectory() as folder:
-              ort_encoder = OnnxEncoder(model.encoder, os.path.join(folder, "encoder.onnx"), threads)
-              encoders = {"torch":torch_encode, "onnx":lambda batch: ort_encoder.encode(batch.input_ids, batch.attention_mask)}
-              for encode in encoders.values():
-                  model.encode_tokens = TimedEncoder(encode)
-                  model.batch_extract_entities_long(
-                      ["Summarize the phone call.", "My full name is Alice Bennett."], LABELS, **opts,
-                  )
-
-              sizes = (6000,) if minimal else (60000, 72000, 85000)
-              for size in sizes:
-                  inputs, expected = fixture(size)
-                  fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(",",":")).encode()).hexdigest()
-                  print(json.dumps({"kind":"fixture","size":size,"total_chars":sum(map(len,inputs)),"sha256":fingerprint}), flush=True)
-                  results = {name:[] for name in encoders}
-                  first_order = list(encoders) if size != 72000 else list(reversed(encoders))
-                  for trial, order in enumerate((first_order, list(reversed(first_order))), 1):
-                      for name in order:
-                          results[name].append(run(name, encoders[name], inputs, expected, size, trial))
-                  pt, ort_runs = results["torch"], results["onnx"]
-                  assert len({r[2] for r in pt + ort_runs}) == 1, "different number of encoder batches"
-                  torch_s, ort_s = (statistics.median(r[0] for r in rows) for rows in (pt, ort_runs))
-                  ref, candidate = pt[0][3], ort_runs[0][3]
-                  torch_covered, ort_covered = pt[0][4], ort_runs[0][4]
-                  by_type = lambda spans: dict(Counter(span[3] for span in spans))
-                  summary = {
-                      "kind":"comparison", "size":size, "total_chars":sum(map(len,inputs)), "trials_per_model":2,
-                      "torch_median_s":round(torch_s,3), "onnx_median_s":round(ort_s,3),
-                      "reduction_pct":round((1-ort_s/torch_s)*100,1), "encoder_calls":pt[0][2],
-                      "torch_encoder_median_s":round(statistics.median(r[1] for r in pt),3),
-                      "onnx_encoder_median_s":round(statistics.median(r[1] for r in ort_runs),3),
-                      "torch_range_s":[round(x,3) for x in sorted(r[0] for r in pt)],
-                      "onnx_range_s":[round(x,3) for x in sorted(r[0] for r in ort_runs)],
-                      "expected":len(expected), "torch_typed_exact":len(expected & ref),
-                      "onnx_typed_exact":len(expected & candidate),
-                      "torch_fully_covered":len(torch_covered), "onnx_fully_covered":len(ort_covered),
-                      "newly_exposed":by_type(torch_covered-ort_covered), "newly_covered":by_type(ort_covered-torch_covered),
-                      "removed_spans":by_type(ref-candidate), "added_spans":by_type(candidate-ref),
-                      "exact_span_parity":ref==candidate,
-                      "repeat_stable":all(r[3]==rows[0][3] for rows in results.values() for r in rows),
-                  }
-                  print(json.dumps(summary), flush=True)
+                  "kind":"comparison", "clients":n, "span_parity":True, "fully_covered":pt["fully_covered"],
+                  "typed_exact":pt["typed_exact"], "annotations":pt["annotations"],
+                  "strict_roundtrips":pt["strict_roundtrips"] + ort["strict_roundtrips"],
+                  "torch_median_s":round(statistics.median(pt["seconds"]),3),
+                  "onnx_median_s":round(statistics.median(ort["seconds"]),3),
+                  "torch_slowest_s":max(pt["seconds"]), "onnx_slowest_s":max(ort["seconds"]),
+                  "torch_sum_s":round(sum(pt["seconds"]),3), "onnx_sum_s":round(sum(ort["seconds"]),3),
+                  "torch_queue_median_s":round(statistics.median(e["queue_wait_ms"] for e in pt_detector)/1000,3),
+                  "onnx_queue_median_s":round(statistics.median(e["queue_wait_ms"] for e in ort_detector)/1000,3),
+                  "torch_inference_median_s":round(statistics.median(e["inference_ms"] for e in pt_detector)/1000,3),
+                  "onnx_inference_median_s":round(statistics.median(e["inference_ms"] for e in ort_detector)/1000,3),
+              }),flush=True)
           PY
