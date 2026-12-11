@@ -1,0 +1,192 @@
+name: GLiNER2 INT8 benchmark (x86_64)
+
+"on":
+  push:
+    branches: [codex/benchmark-gliner-int8]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the unchanged detector image
+        run: docker build --pull --platform linux/amd64 -f deploy/gliner/Dockerfile -t gliner-int8-benchmark .
+      - name: Compare FP32 and INT8 encoder on synthetic transcripts
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          docker run --pull never --rm -i --network none --cpus 4 -e BENCH_THREADS=4 --entrypoint python gliner-int8-benchmark -u - <<'PY'
+          import json
+          import random
+          import statistics
+          import time
+          from collections import Counter
+          import torch
+          from gliner2 import AutoExtractor
+
+          BASE = (8, 8, 256, 24)
+          CANDIDATES = [(8, 16, 256, 24), (8, 4, 256, 24), (12, 8, 256, 24),
+                        (8, 8, 320, 24), (8, 8, 192, 24), (8, 8, 256, 12)]
+          LABELS = ['full_name','address','national_id_number','date_of_birth','passport_number']
+          TURNS = [
+              'I wanted to follow up on the place we discussed last week because my plans have changed a little.',
+              'I can send the viewing options once the owner has confirmed whether someone will be home.',
+              'We spoke earlier about the kitchen and the storage space, but I forgot to ask about the stairs.',
+              'Could you check whether the front door opens directly onto the pavement or there is a short path?',
+              'I would rather move the appointment to later in the week if that is possible.',
+              'The owner is happy to be flexible as long as we give them advance notice.',
+              'We talked about the deposit and how long it takes to get a decision from the references team.',
+              'That sounds sensible. I will look over both options before I make a decision.',
+              'The photos show a second room, but it is difficult to tell how wide the doorway is.',
+              'Please let me know before the appointment if there is anything I should bring.',
+              'We can leave the paperwork with the front desk and collect it when we visit.',
+              'I am available in the late afternoon, although earlier would be better if it gets dark.',
+              'We can set a reminder to check whether the maintenance work is finished before the viewing.',
+              'Would the parking permit be part of the agreement or would I apply for it separately?',
+              'I am coming by train this time, so it may take a little longer to get from the station.',
+              'Thank you for checking. I will wait for the updated details and let you know what works.',
+              'The flat upstairs is still available, and the layout should be similar to the one you saw.',
+              'We should also confirm whether the heating and hot water are included.',
+              'I will make a note of that so the next person will have the background when you call.',
+              'Please use the contact details already on my application when you send the appointment reminder.',
+          ]
+          FIELDS = [
+              ('My full name is {}.', 'Alice Bennett', 'full_name'),
+              ('My home address is {}.', '14 Orchard Road, Bristol, BS1 5AH', 'address'),
+              ('My date of birth is {}.', '17 September 1986', 'date_of_birth'),
+              ('My passport number is {}.', '550123987', 'passport_number'),
+              ('My national ID number is {}.', '123456789', 'national_id_number'),
+              ('My full name is {}.', 'Noémie Laurent', 'full_name'),
+              ('I live at {}.', '8 Willow Lane, York, YO1 7HH', 'address'),
+              ('I was born on {}.', '21 March 1988', 'date_of_birth'),
+              ('My passport number is {}.', '384763291', 'passport_number'),
+              ('My national ID number is {}.', '987654321', 'national_id_number'),
+              ('The name on the contract is {}.', 'Amira Khan', 'full_name'),
+              ('The correspondence address is {}.', '32 Cedar Avenue, Leeds, LS1 4AB', 'address'),
+              ('My date of birth is {}.', '11 February 1991', 'date_of_birth'),
+              ('For identification, my passport number is {}.', '458301627', 'passport_number'),
+              ('My full name is {}.', 'Oliver Hughes', 'full_name'),
+              ('My home address is {}.', '28 Birch Street, London, SW1A 1AA', 'address'),
+          ]
+          SYSTEM = ('Summarize the call and identify outstanding actions. Use the transcript as the source of facts. '
+                    'Keep dates and preferences accurate and attribute statements to the right speaker. '
+                    'If the transcript does not contain an answer, leave that part empty. ') * 12
+
+          def fixture(size):
+              rng = random.Random(size)
+              text = ''
+              expected = set()
+              jitter = [rng.randrange(190) for _ in FIELDS]
+              for index, (example, value, label) in enumerate(FIELDS):
+                  cutoff = (index+1) * size // (len(FIELDS)+1) - jitter[index]
+                  while len(text) < cutoff:
+                      sample = rng.sample(TURNS, rng.choice((1, 1, 2, 2, 3)))
+                      prefix = rng.choice(('Caller: ', 'Advisor: ', 'Customer: ', 'Agent: '))
+                      text += prefix + ' '.join(sample) + '\n'
+                  before, after = example.split('{}')
+                  text += 'Caller: ' + before
+                  start = len(text)
+                  text += value
+                  expected.add((1, start, len(text), label))
+                  text += after + '\n'
+              while len(text) < size:
+                  text += 'Advisor: ' + ' '.join(rng.sample(TURNS, 2)) + '\n'
+              return [SYSTEM, text[:size]], expected
+
+
+          import copy
+          import hashlib
+          import os
+          import platform
+          from pathlib import Path
+          from torch.ao.quantization import quantize_dynamic
+
+          torch.set_num_threads(int(os.environ.get('BENCH_THREADS', '8')))
+          machine = platform.machine()
+          native_x86 = machine == 'x86_64'
+          minimal = os.environ.get('BENCH_MINIMAL') == '1'
+          engine = 'fbgemm' if native_x86 else 'qnnpack'
+          assert native_x86 or minimal, f'the benchmark requires native x86_64, got {machine}'
+          assert engine in torch.backends.quantized.supported_engines, (engine, torch.backends.quantized.supported_engines)
+          torch.backends.quantized.engine = engine
+          cpu_lines = Path('/proc/cpuinfo').read_text().splitlines()
+          cpu_model = next((line.split(':',1)[1].strip() for line in cpu_lines if line.startswith('model name')), machine)
+          cpu_flags = next((line.split(':',1)[1].strip().split() for line in cpu_lines if line.startswith('flags')), [])
+          print(json.dumps({
+              'kind':'environment','cpu':cpu_model,'architecture':machine,'backends':torch.backends.quantized.supported_engines,
+              'engine':engine,'cpu_count':len(os.sched_getaffinity(0)),'cpu_flags':[flag for flag in ('avx2','avx512f','avx512_vnni','avx_vnni') if flag in cpu_flags],
+              'torch':torch.__version__,'threads':torch.get_num_threads(),'batch_size':8,'chunk_size':256,'overlap':24,
+          }), flush=True)
+          model_location = os.environ.get('GLINER_MODEL_DIR','/opt/gliner-model')
+          model_fp32 = AutoExtractor.from_pretrained(model_location, map_location='cpu').eval()
+          linear_count = sum(isinstance(m, torch.nn.Linear) for m in model_fp32.modules())
+          model_int8 = copy.deepcopy(model_fp32)
+          model_int8.encoder = quantize_dynamic(
+              model_int8.encoder, {torch.nn.Linear}, dtype=torch.qint8, inplace=True,
+          )
+          int8_count = sum(isinstance(m, torch.ao.nn.quantized.dynamic.Linear) for m in model_int8.modules())
+          assert int8_count > 0, 'quantization produced no INT8 Linear modules'
+          assert sum(isinstance(m, torch.nn.Linear) for m in model_fp32.modules()) == linear_count
+          print(json.dumps({'kind':'models','fp32_linears':linear_count,'int8_encoder_linears':int8_count}), flush=True)
+          opts = dict(threshold=.7, chunk_size=256, chunk_overlap=24, batch_size=8,
+                      include_confidence=True, include_spans=True)
+          models = {'fp32':model_fp32,'int8':model_int8}
+
+          def run(name, inputs, expected, size, trial):
+              start = time.perf_counter()
+              response = models[name].batch_extract_entities_long(inputs, LABELS, **opts)
+              elapsed = time.perf_counter() - start
+              assert len(response) == len(inputs)
+              found = set()
+              for doc, result in enumerate(response):
+                  for entity_type, entities in result['entities'].items():
+                      for entity in entities:
+                          lo, hi = entity['start'], entity['end']
+                          assert 0 <= lo < hi <= len(inputs[doc]) and inputs[doc][lo:hi] == entity['text']
+                          found.add((doc,lo,hi,entity_type))
+              def covered(span):
+                  doc,lo,hi,_ = span
+                  return all(any(other_doc == doc and start <= pos < end for other_doc,start,end,_ in found) for pos in range(lo,hi))
+              hit = {span for span in expected if covered(span)}
+              print(json.dumps({'kind':'trial','model':name,'size':size,'trial':trial,'sec':round(elapsed,4),
+                                'expected':len(expected),'typed_exact':len(expected & found),'fully_covered':len(hit),'total_spans':len(found)}),flush=True)
+              return elapsed, found, hit
+
+          for model_name in models:
+              models[model_name].batch_extract_entities_long(['Summarize the phone call.','My full name is Alice Bennett.'],LABELS,**opts)
+
+          sizes = (6000,) if minimal else (60000,72000,85000)
+          for size in sizes:
+              inputs, expected = fixture(size)
+              fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(',',':')).encode()).hexdigest()
+              print(json.dumps({'kind':'fixture','size':size,'total_chars':sum(map(len,inputs)),'sha256':fingerprint}),flush=True)
+              results = {'fp32':[],'int8':[]}
+              first_order = list(models) if size != 72000 else list(reversed(models))
+              for trial, order in enumerate((first_order, list(reversed(first_order))), 1):
+                  for name in order:
+                      results[name].append(run(name,inputs,expected,size,trial))
+              reference_runs = results['fp32']
+              int8_runs = results['int8']
+              ref_sec, int_sec = [statistics.median(r[0] for r in results[n]) for n in ('fp32','int8')]
+              ref, quant = reference_runs[0][1], int8_runs[0][1]
+              recovered_fp32 = reference_runs[0][2]
+              recovered_int8 = int8_runs[0][2]
+              miss_count = lambda spans: dict(Counter(span[3] for span in spans))
+              summary = {'kind':'comparison','size':size,'total_chars':sum(map(len,inputs)),'trials_per_model':2,
+                         'fp32_median_s':round(ref_sec,3),'int8_median_s':round(int_sec,3),'reduction_pct':round((1-int_sec/ref_sec)*100,1),
+                         'fp32_range_s':[round(x,3) for x in sorted(r[0] for r in reference_runs)],
+                         'int8_range_s':[round(x,3) for x in sorted(r[0] for r in int8_runs)],
+                         'expected':len(expected),'fp32_typed_exact':len(expected&ref),'int8_typed_exact':len(expected&quant),
+                         'fp32_fully_covered':len(recovered_fp32),'int8_fully_covered':len(recovered_int8),
+                         'newly_exposed':miss_count(recovered_fp32-recovered_int8),'newly_covered':miss_count(recovered_int8-recovered_fp32),
+                         'removed_spans':miss_count(ref-quant),'added_spans':miss_count(quant-ref),
+                         'exact_span_parity':ref==quant,
+                         'repeat_stable':all(r[1]==results[name][0][1] for name in results for r in results[name])}
+              print(json.dumps(summary),flush=True)
+          PY
