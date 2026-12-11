@@ -12,7 +12,7 @@ Restore original values on the way back. Your vault, your keys.
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker)](docker-compose.yml)
 [![GLiNER2](https://img.shields.io/badge/Detector-GLiNER2-blue)](https://github.com/fastino-ai/GLiNER2)
 
-[Quick Start](#quick-start) · [Upgrade to v1.0](#upgrade-to-v10) · [API Reference](#api-reference) · [Contributing](#contributing)
+[Quick Start](#quick-start) · [Latest release](https://github.com/yemrealtanay/llm-hasher/releases/latest) · [Upgrade to v1.0](#upgrade-to-v10) · [API Reference](#api-reference) · [Contributing](#contributing)
 
 </div>
 
