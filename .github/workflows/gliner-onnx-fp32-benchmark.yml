@@ -1,0 +1,295 @@
+name: GLiNER2 FP32 ONNX benchmark (x86_64)
+
+"on":
+  push:
+    branches: [codex/benchmark-gliner-onnx-fp32]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the detector image and benchmark dependencies
+        shell: bash
+        run: |
+          docker build --pull --platform linux/amd64 -f deploy/gliner/Dockerfile -t gliner-onnx-base .
+          docker build --platform linux/amd64 -t gliner-onnx-benchmark - <<'DOCKER'
+          FROM gliner-onnx-base
+          USER root
+          RUN pip install --no-cache-dir --only-binary=:all: onnx==1.20.1 onnxruntime==1.24.3
+          USER 10001:10001
+          DOCKER
+      - name: Compare PyTorch and ONNX FP32 encoders on synthetic transcripts
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          docker run --pull never --rm -i --network none --cpus 4 -e BENCH_THREADS=4 --entrypoint python gliner-onnx-benchmark -u - <<'PY'
+          import json
+          import random
+          import statistics
+          import time
+          from collections import Counter
+
+          LABELS = ['full_name','address','national_id_number','date_of_birth','passport_number']
+          TURNS = [
+              'I wanted to follow up on the place we discussed last week because my plans have changed a little.',
+              'I can send the viewing options once the owner has confirmed whether someone will be home.',
+              'We spoke earlier about the kitchen and the storage space, but I forgot to ask about the stairs.',
+              'Could you check whether the front door opens directly onto the pavement or there is a short path?',
+              'I would rather move the appointment to later in the week if that is possible.',
+              'The owner is happy to be flexible as long as we give them advance notice.',
+              'We talked about the deposit and how long it takes to get a decision from the references team.',
+              'That sounds sensible. I will look over both options before I make a decision.',
+              'The photos show a second room, but it is difficult to tell how wide the doorway is.',
+              'Please let me know before the appointment if there is anything I should bring.',
+              'We can leave the paperwork with the front desk and collect it when we visit.',
+              'I am available in the late afternoon, although earlier would be better if it gets dark.',
+              'We can set a reminder to check whether the maintenance work is finished before the viewing.',
+              'Would the parking permit be part of the agreement or would I apply for it separately?',
+              'I am coming by train this time, so it may take a little longer to get from the station.',
+              'Thank you for checking. I will wait for the updated details and let you know what works.',
+              'The flat upstairs is still available, and the layout should be similar to the one you saw.',
+              'We should also confirm whether the heating and hot water are included.',
+              'I will make a note of that so the next person will have the background when you call.',
+              'Please use the contact details already on my application when you send the appointment reminder.',
+          ]
+          FIELDS = [
+              ('My full name is {}.', 'Alice Bennett', 'full_name'),
+              ('My home address is {}.', '14 Orchard Road, Bristol, BS1 5AH', 'address'),
+              ('My date of birth is {}.', '17 September 1986', 'date_of_birth'),
+              ('My passport number is {}.', '550123987', 'passport_number'),
+              ('My national ID number is {}.', '123456789', 'national_id_number'),
+              ('My full name is {}.', 'Noémie Laurent', 'full_name'),
+              ('I live at {}.', '8 Willow Lane, York, YO1 7HH', 'address'),
+              ('I was born on {}.', '21 March 1988', 'date_of_birth'),
+              ('My passport number is {}.', '384763291', 'passport_number'),
+              ('My national ID number is {}.', '987654321', 'national_id_number'),
+              ('The name on the contract is {}.', 'Amira Khan', 'full_name'),
+              ('The correspondence address is {}.', '32 Cedar Avenue, Leeds, LS1 4AB', 'address'),
+              ('My date of birth is {}.', '11 February 1991', 'date_of_birth'),
+              ('For identification, my passport number is {}.', '458301627', 'passport_number'),
+              ('My full name is {}.', 'Oliver Hughes', 'full_name'),
+              ('My home address is {}.', '28 Birch Street, London, SW1A 1AA', 'address'),
+          ]
+          SYSTEM = ('Summarize the call and identify outstanding actions. Use the transcript as the source of facts. '
+                    'Keep dates and preferences accurate and attribute statements to the right speaker. '
+                    'If the transcript does not contain an answer, leave that part empty. ') * 12
+
+          def fixture(size):
+              rng = random.Random(size)
+              text = ''
+              expected = set()
+              jitter = [rng.randrange(190) for _ in FIELDS]
+              for index, (example, value, label) in enumerate(FIELDS):
+                  cutoff = (index+1) * size // (len(FIELDS)+1) - jitter[index]
+                  while len(text) < cutoff:
+                      sample = rng.sample(TURNS, rng.choice((1, 1, 2, 2, 3)))
+                      prefix = rng.choice(('Caller: ', 'Advisor: ', 'Customer: ', 'Agent: '))
+                      text += prefix + ' '.join(sample) + '\n'
+                  before, after = example.split('{}')
+                  text += 'Caller: ' + before
+                  start = len(text)
+                  text += value
+                  expected.add((1, start, len(text), label))
+                  text += after + '\n'
+              while len(text) < size:
+                  text += 'Advisor: ' + ' '.join(rng.sample(TURNS, 2)) + '\n'
+              return [SYSTEM, text[:size]], expected
+
+
+          import os
+          import platform
+          import tempfile
+          from pathlib import Path
+
+          import numpy as np
+          import onnxruntime as ort
+          import torch
+          from gliner2 import AutoExtractor
+
+
+          class EncoderGraph(torch.nn.Module):
+              def __init__(self, encoder):
+                  super().__init__()
+                  self.encoder = encoder
+
+              def forward(self, input_ids, attention_mask):
+                  return self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+
+
+          def probe_inputs(batch_size, sequence_length, vocab_size):
+              generator = torch.Generator().manual_seed(batch_size + sequence_length)
+              input_ids = torch.randint(
+                  0, vocab_size, (batch_size, sequence_length), generator=generator, dtype=torch.long,
+              )
+              attention_mask = torch.ones_like(input_ids)
+              attention_mask[0, -(sequence_length // 4):] = 0
+              return input_ids, attention_mask
+
+
+          class OnnxEncoder:
+              def __init__(self, encoder, path, threads):
+                  graph = EncoderGraph(encoder).eval()
+                  vocab_size = encoder.get_input_embeddings().num_embeddings
+                  example = probe_inputs(2, 128, vocab_size)
+                  with torch.inference_mode():
+                      torch.onnx.export(
+                          graph,
+                          example,
+                          path,
+                          opset_version=17,
+                          dynamo=False,
+                          input_names=["input_ids", "attention_mask"],
+                          output_names=["last_hidden_state"],
+                          dynamic_axes={
+                              "input_ids": {0: "batch", 1: "sequence"},
+                              "attention_mask": {0: "batch", 1: "sequence"},
+                              "last_hidden_state": {0: "batch", 1: "sequence"},
+                          },
+                      )
+                  options = ort.SessionOptions()
+                  options.intra_op_num_threads = threads
+                  options.inter_op_num_threads = 1
+                  options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                  options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                  options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                  self.session = ort.InferenceSession(path, sess_options=options, providers=["CPUExecutionProvider"])
+                  assert self.session.get_providers() == ["CPUExecutionProvider"]
+                  for batch_size, sequence_length in ((1, 73), (2, 128), (4, 301), (8, 420)):
+                      inputs = probe_inputs(batch_size, sequence_length, vocab_size)
+                      with torch.inference_mode():
+                          torch_output = graph(*inputs)
+                          onnx_output = self.encode(*inputs)
+                      assert torch_output.dtype == onnx_output.dtype == torch.float32
+                      assert torch_output.shape == onnx_output.shape
+                      max_abs_diff = (torch_output - onnx_output).abs().max().item()
+                      torch.testing.assert_close(onnx_output, torch_output, atol=0.0003, rtol=0.001)
+                      print(json.dumps({"kind":"encoder_check","batch":batch_size,"sequence":sequence_length,
+                                        "max_abs_diff":max_abs_diff}), flush=True)
+
+              def encode(self, input_ids, attention_mask):
+                  output, = self.session.run(
+                      ["last_hidden_state"],
+                      {
+                          "input_ids": np.ascontiguousarray(input_ids.detach().numpy(), dtype=np.int64),
+                          "attention_mask": np.ascontiguousarray(attention_mask.detach().numpy(), dtype=np.int64),
+                      },
+                  )
+                  return torch.from_numpy(output)
+
+          import hashlib
+
+          threads = int(os.environ.get("BENCH_THREADS", "4"))
+          torch.set_num_threads(threads)
+          machine = platform.machine()
+          minimal = os.environ.get("BENCH_MINIMAL") == "1"
+          assert machine == "x86_64" or minimal, f"the benchmark requires native x86_64, got {machine}"
+          cpu_lines = Path("/proc/cpuinfo").read_text().splitlines()
+          cpu_model = next((line.split(":", 1)[1].strip() for line in cpu_lines if line.startswith("model name")), machine)
+          print(json.dumps({
+              "kind":"environment", "cpu":cpu_model, "architecture":machine, "cpu_count":len(os.sched_getaffinity(0)),
+              "torch":torch.__version__, "onnxruntime":ort.__version__, "threads":threads,
+              "batch_size":8, "chunk_size":256, "overlap":24, "provider":"CPUExecutionProvider",
+              "onnx_scope":"encoder_only", "span_and_decoding":"PyTorch FP32",
+          }), flush=True)
+
+          model = AutoExtractor.from_pretrained("/opt/gliner-model", map_location="cpu").eval()
+          assert all(p.dtype == torch.float32 for p in model.parameters())
+          torch_encode = model.encode_tokens
+          opts = dict(threshold=.7, chunk_size=256, chunk_overlap=24, batch_size=8,
+                      include_confidence=True, include_spans=True)
+
+
+          class TimedEncoder:
+              def __init__(self, encode):
+                  self.encode = encode
+                  self.calls = 0
+                  self.seconds = 0.0
+
+              def __call__(self, batch, hidden_states=None):
+                  assert hidden_states is None
+                  start = time.perf_counter()
+                  result = self.encode(batch)
+                  self.seconds += time.perf_counter() - start
+                  self.calls += 1
+                  return result
+
+
+          def run(name, encode, inputs, expected, size, trial):
+              timed = TimedEncoder(encode)
+              model.encode_tokens = timed
+              start = time.perf_counter()
+              response = model.batch_extract_entities_long(inputs, LABELS, **opts)
+              elapsed = time.perf_counter() - start
+              assert len(response) == len(inputs)
+              assert timed.calls > 0
+              found = set()
+              for doc, result in enumerate(response):
+                  for entity_type, entities in result["entities"].items():
+                      for entity in entities:
+                          lo, hi = entity["start"], entity["end"]
+                          assert 0 <= lo < hi <= len(inputs[doc]) and inputs[doc][lo:hi] == entity["text"]
+                          found.add((doc, lo, hi, entity_type))
+
+              def covered(span):
+                  doc, lo, hi, _ = span
+                  return all(any(d == doc and start <= pos < end for d, start, end, _ in found) for pos in range(lo, hi))
+              hit = {span for span in expected if covered(span)}
+              print(json.dumps({
+                  "kind":"trial", "model":name, "size":size, "trial":trial,
+                  "sec":round(elapsed,4), "encoder_s":round(timed.seconds,4), "encoder_calls":timed.calls,
+                  "expected":len(expected), "typed_exact":len(expected & found),
+                  "fully_covered":len(hit), "total_spans":len(found),
+              }), flush=True)
+              return elapsed, timed.seconds, timed.calls, found, hit
+
+
+          with tempfile.TemporaryDirectory() as folder:
+              ort_encoder = OnnxEncoder(model.encoder, os.path.join(folder, "encoder.onnx"), threads)
+              encoders = {"torch":torch_encode, "onnx":lambda batch: ort_encoder.encode(batch.input_ids, batch.attention_mask)}
+              for encode in encoders.values():
+                  model.encode_tokens = TimedEncoder(encode)
+                  model.batch_extract_entities_long(
+                      ["Summarize the phone call.", "My full name is Alice Bennett."], LABELS, **opts,
+                  )
+
+              sizes = (6000,) if minimal else (60000, 72000, 85000)
+              for size in sizes:
+                  inputs, expected = fixture(size)
+                  fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, separators=(",",":")).encode()).hexdigest()
+                  print(json.dumps({"kind":"fixture","size":size,"total_chars":sum(map(len,inputs)),"sha256":fingerprint}), flush=True)
+                  results = {name:[] for name in encoders}
+                  first_order = list(encoders) if size != 72000 else list(reversed(encoders))
+                  for trial, order in enumerate((first_order, list(reversed(first_order))), 1):
+                      for name in order:
+                          results[name].append(run(name, encoders[name], inputs, expected, size, trial))
+                  pt, ort_runs = results["torch"], results["onnx"]
+                  assert len({r[2] for r in pt + ort_runs}) == 1, "different number of encoder batches"
+                  torch_s, ort_s = (statistics.median(r[0] for r in rows) for rows in (pt, ort_runs))
+                  ref, candidate = pt[0][3], ort_runs[0][3]
+                  torch_covered, ort_covered = pt[0][4], ort_runs[0][4]
+                  by_type = lambda spans: dict(Counter(span[3] for span in spans))
+                  summary = {
+                      "kind":"comparison", "size":size, "total_chars":sum(map(len,inputs)), "trials_per_model":2,
+                      "torch_median_s":round(torch_s,3), "onnx_median_s":round(ort_s,3),
+                      "reduction_pct":round((1-ort_s/torch_s)*100,1), "encoder_calls":pt[0][2],
+                      "torch_encoder_median_s":round(statistics.median(r[1] for r in pt),3),
+                      "onnx_encoder_median_s":round(statistics.median(r[1] for r in ort_runs),3),
+                      "torch_range_s":[round(x,3) for x in sorted(r[0] for r in pt)],
+                      "onnx_range_s":[round(x,3) for x in sorted(r[0] for r in ort_runs)],
+                      "expected":len(expected), "torch_typed_exact":len(expected & ref),
+                      "onnx_typed_exact":len(expected & candidate),
+                      "torch_fully_covered":len(torch_covered), "onnx_fully_covered":len(ort_covered),
+                      "newly_exposed":by_type(torch_covered-ort_covered), "newly_covered":by_type(ort_covered-torch_covered),
+                      "removed_spans":by_type(ref-candidate), "added_spans":by_type(candidate-ref),
+                      "exact_span_parity":ref==candidate,
+                      "repeat_stable":all(r[3]==rows[0][3] for rows in results.values() for r in rows),
+                  }
+                  print(json.dumps(summary), flush=True)
+          PY
