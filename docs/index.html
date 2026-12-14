@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>llm-hasher — PII Tokenization for LLM Pipelines</title>
+    <title>llm-hasher v1.2.0 — Local PII tokenization with DistilBERT</title>
+    <meta name="description" content="Detect and mask personal data before an LLM call. llm-hasher v1.2.0 runs DistilBERT on CPU with ONNX Runtime and restores tokens from your encrypted vault.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,400&family=Syne:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -17,7 +18,7 @@
             --border: rgba(255,255,255,0.07);
             --border2: rgba(255,255,255,0.12);
             --text: #e8eaf0;
-            --muted: #7a8099;
+            --muted: #949db5;
             --accent: #3dffc0;
             --accent2: #00d4a0;
             --accent-dim: rgba(61,255,192,0.08);
@@ -29,7 +30,11 @@
             --sans: 'Syne', sans-serif;
         }
 
-        html { scroll-behavior: smooth; }
+        html { scroll-behavior: smooth; scroll-padding-top: 6rem; }
+        a:focus-visible, button:focus-visible, summary:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 4px;
+        }
 
         body {
             background: var(--bg);
@@ -145,8 +150,11 @@
             letter-spacing: 0.08em;
             text-transform: uppercase;
             margin-bottom: 2rem;
+            text-decoration: none;
             animation: fadeUp 0.6s ease both;
         }
+
+        .hero-badge:hover { border-color: var(--accent); }
 
         .hero-badge::before {
             content: '';
@@ -373,6 +381,40 @@
             margin-bottom: 1.5rem;
         }
 
+        .release-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 2rem;
+            padding: 2rem;
+            background: var(--bg2);
+            border: 1px solid var(--border2);
+            border-radius: 6px;
+        }
+
+        .release-grid h3 { font-size: 1.05rem; margin-bottom: 0.5rem; }
+        .release-grid p, .backends p { font-size: 0.95rem; color: var(--muted); }
+        .release-grid a, .backends a { color: var(--accent); }
+        .release-grid > * { min-width: 0; }
+        .release-grid pre { margin-top: 1rem; }
+        .release-grid code, .backends code { font-family: var(--mono); color: var(--text); }
+        .release-grid a, .section-note, .transform-text { overflow-wrap: anywhere; }
+        .backends { margin-top: 2rem; }
+        .backends summary {
+            font-size: 0.95rem;
+            cursor: pointer;
+            color: var(--accent);
+        }
+        .backends p, .backends pre { margin-top: 0.75rem; }
+
+        .archive {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 0 2.5rem 4rem;
+        }
+        .archive summary { cursor: pointer; color: var(--muted); }
+        .archive summary:hover { color: var(--accent); }
+        .archive .release-section { padding: 2rem 0 0; }
+
         .benchmark-table {
             width: 100%;
             border: 1px solid var(--border);
@@ -525,6 +567,8 @@
             padding: 0.6rem 1.25rem;
             color: var(--muted);
             cursor: pointer;
+            background: transparent;
+            border: 0;
             border-bottom: 2px solid transparent;
             letter-spacing: 0.03em;
             transition: color 0.2s;
@@ -691,19 +735,43 @@
         }
 
         /* ── RESPONSIVE ── */
+        @media (max-width: 940px) {
+            .nav-links { gap: 1rem; }
+            .nav-links a { font-size: 0.75rem; }
+            .pii-type { flex-basis: 125px; }
+            .transform-grid { gap: 1rem; }
+            .transform-card { min-width: 0; }
+        }
         @media (max-width: 768px) {
             nav { padding: 1rem 1.25rem; }
-            .nav-links { display: none; }
+            .nav-links li:not(:first-child) { display: none; }
+            .nav-links a { font-size: 0.7rem; }
+            h1 { font-size: clamp(1.75rem, 7.25vw, 3.5rem); }
+            .hero-badge { font-size: 0.65rem; }
+            .archive { padding: 0 1.25rem 3rem; }
+            .release-grid { grid-template-columns: 1fr; gap: 1.5rem; padding: 1.25rem; }
+            .flow-box, .code-block { padding: 1rem; }
+            .tab { padding: 0.6rem 0.75rem; }
+            .pii-row { flex-wrap: wrap; gap: 0.4rem; }
+            .pii-type { flex: 1 0 100%; }
+            .benchmark-table th, .benchmark-table td { font-size: 0.78rem; padding: 0.35rem; }
             .hero { padding: 4rem 1.25rem 3rem; }
             .release-section, .flow-section, .demo-section, .features-section,
             .pii-section, .code-section, .quickstart-section, .cta-section { padding-left: 1.25rem; padding-right: 1.25rem; }
             .transform-grid { grid-template-columns: 1fr; }
-            .arrow-box { transform: rotate(90deg); }
+            .arrow-box { flex-direction: row; justify-content: center; }
+            .arrow-icon { transform: rotate(90deg); }
             .features-grid { grid-template-columns: 1fr; }
             .pii-grid { grid-template-columns: 1fr; }
             .steps { grid-template-columns: 1fr; }
             .cta-box { padding: 2.5rem 1.5rem; }
+            .cta-box::before { max-width: 100%; }
+            .cta-box h2 { font-size: clamp(1.5rem, 6vw, 2.25rem); }
             footer { flex-direction: column; gap: 1rem; text-align: center; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            html { scroll-behavior: auto; }
+            *, *::before, *::after { animation: none !important; transition: none !important; }
         }
     </style>
 </head>
@@ -713,7 +781,7 @@
 <nav>
     <a class="nav-logo" href="#"><span>🔏 </span>llm-hasher</a>
     <ul class="nav-links">
-        <li><a href="#v100">What’s new</a></li>
+        <li><a href="#v120">New in v1.2.0</a></li>
         <li><a href="#how-it-works">How it works</a></li>
         <li><a href="#features">Features</a></li>
         <li><a href="#quickstart">Quickstart</a></li>
@@ -723,10 +791,10 @@
 
 <!-- HERO -->
 <section class="hero">
-    <a class="hero-badge" href="https://github.com/yemrealtanay/llm-hasher/releases/latest">Latest release</a>
+    <a class="hero-badge" href="#v120">v1.2.0 · DistilBERT by default</a>
     <h1>Mask detected PII<br>before the <em>LLM call.</em></h1>
     <p class="hero-sub">
-        Run PII detection on your own infrastructure with GLiNER2. Replace detected values with tokens and restore known values from an encrypted SQLite vault.
+        DistilBERT runs on your CPU to find names, addresses and other personal data. Replace detected values with tokens and restore them from your encrypted SQLite vault.
     </p>
     <div class="hero-actions">
         <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank" class="btn-primary">
@@ -738,6 +806,30 @@
         </a>
     </div>
 </section>
+
+<!-- v1.2.0 release -->
+<section class="release-section" id="v120">
+    <div class="section-label">What’s new · v1.2.0</div>
+    <h2 class="section-title">DistilBERT is the new default.</h2>
+    <p class="section-sub">The default Compose stack moves from GLiNER2 to DistilBERT. Keep your HTTP endpoints, vault and encryption key. Rebuild both services and test a sample of your own text before switching.</p>
+    <div class="release-grid">
+        <div>
+            <h3>Local inference on CPU</h3>
+            <p>The detector image bundles the 8-bit ONNX weights for <a href="https://huggingface.co/ChadTollison/pii-distilbert-v5">ChadTollison/pii-distilbert-v5</a>. The build verifies a pinned revision and file checksums. The model weights take about 66 MB. ONNX Runtime loads them locally.</p>
+        </div>
+        <div>
+            <h3>Consistent speaker masking</h3>
+            <p>For compact JSON transcripts, llm-hasher masks speaker names and checks for repeated mentions within the same conversation. Standalone roles such as <code>Agent</code> and <code>Caller</code> stay readable.</p>
+            <pre class="step-code">[{"i":0,"speaker":"Alex Chen","text":"Hello."},{"i":1,"speaker":"Agent","text":"Hi Alex."}]</pre>
+        </div>
+    </div>
+    <p class="section-note">Pass the compact array as a string in the <code>text</code> field. Keep the key order shown, number turns from zero and omit spaces between fields. Other inputs use standard detection. Review missed and extra masks on representative data.</p>
+    <p class="section-note"><a href="https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.2.0">Release notes</a> · <a href="#quickstart">Install v1.2.0</a> · <a href="#history">Earlier releases</a></p>
+</section>
+
+<details class="archive" id="history">
+    <summary>Earlier releases and GLiNER2 benchmarks</summary>
+    <p class="section-note">The figures below cover earlier versions. See the <a href="https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.1.1">v1.1.1</a> and <a href="https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.1.0">v1.1.0</a> notes for intervening changes.</p>
 
 <!-- v1.0.0 release -->
 <section class="release-section" id="v100">
@@ -761,9 +853,9 @@
 <!-- v0.3.0 benchmark -->
 <section class="release-section" id="v030">
     <h2 class="section-title">What changed in v0.3.0</h2>
-    <p class="section-sub">GLiNER2-PII now handles contextual detection by default and batches long transcript windows on CPU. Ollama remains available, and existing integrations can keep using the same HTTP API and SQLite vault.</p>
+    <p class="section-sub">Version 0.3.0 introduced GLiNER2 as the default contextual detector and batched long transcript windows on CPU. The HTTP API and SQLite vault stayed compatible.</p>
     <table class="benchmark-table">
-        <caption>Railway staging comparison on synthetic transcripts</caption>
+        <caption>Historical comparison on synthetic transcripts</caption>
         <thead>
             <tr><th scope="col">Measure</th><th scope="col">Ollama</th><th scope="col">GLiNER2</th></tr>
         </thead>
@@ -785,17 +877,22 @@
     <p class="section-note">GLiNER2 cut median tokenize time by about 60% across three distinct transcripts of roughly 980 words. Ollama was faster when it could reuse its prompt cache for the identical input. Masking coverage counts labeled occurrences across six synthetic fixtures run three times each.</p>
 </section>
 
+</details>
+
 <!-- FLOW -->
 <section class="flow-section" id="how-it-works">
+    <div class="section-label">How it works</div>
+    <h2 class="section-title">From detection to restoration.</h2>
+    <p class="section-sub">Go checks structured values first. DistilBERT scans the remaining text in overlapping windows. Detokenization looks up tokens in the vault and requires no model call.</p>
     <div class="flow-box">
         <div class="flow-diagram"><span class="dim">your app</span>  ──►  <span class="hl">POST /v1/tokenize</span>  ──►  llm-hasher  ──►  <span class="hl">tokenized text</span>
             │
-            <span class="ok">detects PII locally</span>  (regex + GLiNER2 by default)
+            <span class="ok">detects PII locally</span>  (regex + DistilBERT by default)
             <span class="ok">stores in encrypted vault</span>  (AES-256-GCM)
 
             <span class="dim">your app</span>  ──►  <span class="warn">[LLM call with tokenized text]</span>   ← <span class="hl">detected values stay in the vault</span>
 
-            <span class="dim">your app</span>  ──►  <span class="hl">POST /v1/detokenize</span>  ──►  llm-hasher  ──►  <span class="hl">original text restored</span></div>
+            <span class="dim">your app</span>  ──►  <span class="hl">POST /v1/detokenize</span>  ──►  llm-hasher  ──►  <span class="hl">known values restored</span></div>
     </div>
 </section>
 
@@ -833,14 +930,14 @@
 <!-- FEATURES -->
 <section class="features-section" id="features">
     <div class="section-label">Features</div>
-    <h2 class="section-title">Built for production.</h2>
-    <p class="section-sub">Everything you need to protect user data in LLM pipelines.</p>
+    <h2 class="section-title">Inside llm-hasher.</h2>
+    <p class="section-sub">Run the detector and the encrypted vault on your own infrastructure.</p>
 
     <div class="features-grid">
         <div class="feature">
             <div class="feature-icon">🔍</div>
             <h3>Hybrid detection</h3>
-            <p>Regex handles structured values such as emails and IBANs. GLiNER2 handles contextual detection by default, with Ollama available as an option.</p>
+            <p>Go matches emails, phone numbers and IBANs using regular expressions. DistilBERT adds context for names and addresses. GLiNER2 and Ollama remain available.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">🏠</div>
@@ -860,7 +957,7 @@
         <div class="feature">
             <div class="feature-icon">⚡</div>
             <h3>Long transcripts</h3>
-            <p>GLiNER2 runs overlapping windows in CPU batches. The HTTP API bounds request and batch sizes and returns a distinct error on detector timeout.</p>
+            <p>DistilBERT processes 256-token windows with a 64-token overlap. For compact transcripts, repeated names and addresses are checked within each document.</p>
         </div>
         <div class="feature">
             <div class="feature-icon">📦</div>
@@ -873,8 +970,8 @@
 <!-- PII TYPES -->
 <section class="pii-section">
     <div class="section-label">Coverage</div>
-    <h2 class="section-title">10 PII types detected.</h2>
-    <p class="section-sub">Review coverage against the PII and languages in your own transcripts.</p>
+    <h2 class="section-title">10 supported PII types.</h2>
+    <p class="section-sub">The model was trained on synthetic text in English, Spanish, French, German and Italian. Results can vary with language, spelling and transcription quality.</p>
 
     <div class="pii-grid">
         <div class="pii-row">
@@ -883,15 +980,15 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">PERSON_NAME</span>
-            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">DistilBERT</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">EMAIL</span>
-            <span class="pii-method"><span class="method-badge regex">Regex</span> All formats</span>
+            <span class="pii-method"><span class="method-badge regex">Regex</span> Common formats</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">HOME_ADDRESS</span>
-            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">DistilBERT</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">PHONE_NUMBER</span>
@@ -899,15 +996,15 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">NATIONAL_ID</span>
-            <span class="pii-method"><span class="method-badge llm">Local detector</span> SSN, TC Kimlik, NIN…</span>
+            <span class="pii-method"><span class="method-badge llm">DistilBERT</span> Includes SSNs</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">BANK_ACCOUNT</span>
-            <span class="pii-method"><span class="method-badge regex">Regex</span> IBAN</span>
+            <span class="pii-method"><span class="method-badge regex">Regex</span> IBAN, UK bank details</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">PASSPORT</span>
-            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">DistilBERT</span> Context-aware</span>
         </div>
         <div class="pii-row">
             <span class="pii-type">IP_ADDRESS</span>
@@ -915,7 +1012,7 @@
         </div>
         <div class="pii-row">
             <span class="pii-type">DATE_OF_BIRTH</span>
-            <span class="pii-method"><span class="method-badge llm">Local detector</span> Context-aware</span>
+            <span class="pii-method"><span class="method-badge llm">DistilBERT</span> Context-aware</span>
         </div>
     </div>
 </section>
@@ -926,14 +1023,21 @@
     <h2 class="section-title">Drop-in for any stack.</h2>
     <p class="section-sub">HTTP service or Go library — use whatever fits your architecture.</p>
 
-    <div class="code-tabs">
-        <div class="tab active" onclick="switchTab('python')">Python</div>
-        <div class="tab" onclick="switchTab('go')">Go library</div>
-        <div class="tab" onclick="switchTab('curl')">cURL</div>
+    <div class="code-tabs" role="group" aria-label="Integration example">
+        <button type="button" class="tab active" aria-controls="tab-python" aria-pressed="true" onclick="switchTab(this)">Python</button>
+        <button type="button" class="tab" aria-controls="tab-go" aria-pressed="false" onclick="switchTab(this)">Go library</button>
+        <button type="button" class="tab" aria-controls="tab-curl" aria-pressed="false" onclick="switchTab(this)">cURL</button>
     </div>
 
     <div class="code-block active" id="tab-python">
-<pre><span class="cm"># 1. Tokenize before sending to LLM</span>
+<pre><span class="kw">import</span> requests
+<span class="kw">import</span> json
+
+<span class="cm"># 1. Encode the transcript as a compact JSON string</span>
+transcript = json.dumps([
+    {<span class="str">"i"</span>: 0, <span class="str">"speaker"</span>: <span class="str">"Alex Chen"</span>, <span class="str">"text"</span>: <span class="str">"Hello."</span>},
+    {<span class="str">"i"</span>: 1, <span class="str">"speaker"</span>: <span class="str">"Agent"</span>, <span class="str">"text"</span>: <span class="str">"Hi Alex."</span>},
+], ensure_ascii=<span class="kw">False</span>, separators=(<span class="str">","</span>, <span class="str">":"</span>))
 <span class="var">resp</span> = <span class="fn">requests</span>.post(<span class="str">"http://localhost:8080/v1/tokenize"</span>, json={
     <span class="str">"text"</span>: transcript,
     <span class="str">"ttl"</span>: <span class="str">"10m"</span>
@@ -941,17 +1045,12 @@
 resp.raise_for_status()
 <span class="var">tokenized</span> = resp.json()
 
-<span class="cm"># 2. Send tokenized text to your LLM</span>
-<span class="var">llm_response</span> = <span class="fn">openai</span>.chat.completions.create(
-    messages=[
-        {<span class="str">"role"</span>: <span class="str">"system"</span>, <span class="str">"content"</span>: <span class="str">"Summarize this call transcript."</span>},
-        {<span class="str">"role"</span>: <span class="str">"user"</span>,   <span class="str">"content"</span>: tokenized[<span class="str">"tokenized_text"</span>]}
-    ]
-)
+<span class="cm"># 2. Try a local round trip. In your app, replace this with your LLM’s response.</span>
+<span class="var">reply</span> = tokenized[<span class="str">"tokenized_text"</span>]
 
 <span class="cm"># 3. Detokenize the response</span>
 <span class="var">final</span> = <span class="fn">requests</span>.post(<span class="str">"http://localhost:8080/v1/detokenize"</span>, json={
-    <span class="str">"text"</span>: llm_response.choices[<span class="num">0</span>].message.content,
+    <span class="str">"text"</span>: reply,
     <span class="str">"context_id"</span>: tokenized[<span class="str">"context_id"</span>],
     <span class="str">"strict"</span>: <span class="kw">True</span>
 })
@@ -963,10 +1062,11 @@ result = final.json()
     </div>
 
     <div class="code-block" id="tab-go">
+        <p class="section-note" style="margin: 0 0 1rem;">The Go library connects to a detector you run separately. Use its reachable base URL. The default Compose network keeps the detector private.</p>
 <pre><span class="kw">import</span> <span class="str">"github.com/yemrealtanay/llm-hasher/pkg/hasher"</span>
 
 <span class="var">h</span>, err := hasher.New(
-    hasher.WithGLiNER(<span class="str">"http://localhost:8090"</span>),
+    hasher.WithDistilBERT(<span class="str">"http://localhost:8090"</span>),
     hasher.WithVault(<span class="str">"data/vault.db"</span>, <span class="str">""</span>),
 )
 <span class="kw">if</span> err != nil {
@@ -1008,15 +1108,15 @@ curl -X POST http://localhost:<span class="num">8080</span>/v1/detokenize \
 <section class="quickstart-section" id="quickstart">
     <div class="section-label">Get started</div>
     <h2 class="section-title">Run with Docker Compose.</h2>
-    <p class="section-sub">The default Compose stack starts llm-hasher and a private GLiNER2 detector. The first build downloads the model weights.</p>
+    <p class="section-sub">Compose starts the HTTP API on 127.0.0.1:8080 and keeps the DistilBERT detector on its private network. The first build downloads the pinned model.</p>
 
     <div class="steps">
         <div class="step">
             <h3>Get the repo</h3>
-            <pre class="step-code">git clone --branch v1.1.1 https://github.com/yemrealtanay/llm-hasher.git</pre>
+            <pre class="step-code">git clone --branch v1.2.0 https://github.com/yemrealtanay/llm-hasher.git</pre>
         </div>
         <div class="step">
-            <h3>Start GLiNER2 and llm-hasher</h3>
+            <h3>Start both services</h3>
             <pre class="step-code">cd llm-hasher
 docker compose up -d --build</pre>
         </div>
@@ -1026,36 +1126,55 @@ docker compose up -d --build</pre>
             <p style="margin-top: 0.75rem;">Returns <code style="color: var(--accent); font-family: var(--mono);">{"status":"ok"}</code></p>
         </div>
     </div>
+    <details class="backends">
+        <summary>Use GLiNER2 or Ollama instead</summary>
+        <p>To keep the GLiNER2 backend, run the following command in the repository directory. Set <code>PII_DETECTOR=gliner</code> in <code>.env</code> to keep that choice across rebuilds.</p>
+        <pre class="step-code">PII_DETECTOR=gliner docker compose up -d --build</pre>
+        <p>For Ollama, use the override file with Docker Compose 2.24.4 or later.</p>
+        <pre class="step-code">docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d --build --remove-orphans</pre>
+    </details>
 </section>
 
 <!-- CTA -->
 <section class="cta-section">
     <div class="cta-box">
-        <h2>Upgrade to v1.0.</h2>
-        <p>Reuse your v0.3.0 vault and key. Review the strict response and request limits before switching an existing client.</p>
+        <h2>Upgrade to v1.2.0.</h2>
+        <p>Keep your vault and key. Review your detector settings and compare masked text on representative examples before rolling out the change.</p>
         <div class="cta-actions">
             <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank" class="btn-primary">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
                 Star on GitHub
             </a>
-            <a href="https://github.com/yemrealtanay/llm-hasher/blob/main/README.md#upgrade-to-v10" class="btn-secondary">Upgrade guide →</a>
+            <a href="https://github.com/yemrealtanay/llm-hasher/blob/main/README.md#upgrade-to-v12" class="btn-secondary">Upgrade guide →</a>
         </div>
     </div>
 </section>
 
 <!-- FOOTER -->
 <footer>
-    <p>🔏 llm-hasher · MIT License · <a href="https://github.com/yemrealtanay/llm-hasher" target="_blank">github.com/yemrealtanay/llm-hasher</a></p>
+    <p>🔏 llm-hasher · <a href="https://github.com/yemrealtanay/llm-hasher/blob/main/LICENSE">MIT code</a> · <a href="https://huggingface.co/ChadTollison/pii-distilbert-v5">Apache-2.0 model weights</a></p>
     <p>Built by <a href="https://github.com/yemrealtanay" target="_blank">@yemrealtanay</a></p>
 </footer>
 
 <script>
-    function switchTab(name) {
-        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.code-block').forEach(b => b.classList.remove('active'));
-        event.target.classList.add('active');
-        document.getElementById('tab-' + name).classList.add('active');
+    function switchTab(button) {
+        document.querySelectorAll('.tab').forEach(tab => {
+            tab.classList.toggle('active', tab === button);
+            tab.setAttribute('aria-pressed', String(tab === button));
+        });
+        const target = button.getAttribute('aria-controls');
+        document.querySelectorAll('.code-block').forEach(block => {
+            block.classList.toggle('active', block.id === target);
+        });
     }
+
+    function openReleaseHistory() {
+        if (['#history', '#v100', '#v030'].includes(location.hash)) {
+            document.getElementById('history').open = true;
+        }
+    }
+    window.addEventListener('hashchange', openReleaseHistory);
+    openReleaseHistory();
 </script>
 
 </body>

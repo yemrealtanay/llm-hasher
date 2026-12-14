@@ -70,10 +70,13 @@ func run() error {
 		hasher.WithDefaultTTL(cfg.Vault.DefaultTTL),
 		hasher.WithHTTPClient(&http.Client{Timeout: cfg.Ollama.Timeout}),
 	}
-	if cfg.Detector == config.DetectorOllama {
+	switch cfg.Detector {
+	case config.DetectorDistilBERT:
+		opts = append(opts, hasher.WithDistilBERT(cfg.DistilBERTURL), hasher.WithDistilBERTAPIToken(cfg.DetectorAPIToken))
+	case config.DetectorGLiNER:
+		opts = append(opts, hasher.WithGLiNER(cfg.GLiNERURL), hasher.WithGLiNERAPIToken(cfg.DetectorAPIToken))
+	case config.DetectorOllama:
 		opts = append(opts, hasher.WithOllama(cfg.Ollama.BaseURL, cfg.Ollama.Model))
-	} else {
-		opts = append(opts, hasher.WithGLiNER(cfg.GLiNERURL), hasher.WithGLiNERAPIToken(os.Getenv("GLINER_API_TOKEN")))
 	}
 	if len(enabledTypes) > 0 {
 		opts = append(opts, hasher.WithEnabledTypes(enabledTypes...))

@@ -39,7 +39,7 @@ lint:
 clean:
 	rm -rf $(BUILD_DIR)
 
-## docker-up: build and start the default GLiNER2 stack
+## docker-up: build and start the default DistilBERT stack
 docker-up:
 	docker compose up -d --build
 	@echo "Readiness: curl http://localhost:8080/readyz"

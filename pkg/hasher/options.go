@@ -12,7 +12,9 @@ type Option func(*options)
 
 type options struct {
 	ollamaBaseURL       string
-	glinerURL           string
+	serviceURL          string
+	serviceName         string
+	distilBERTAPIToken  string
 	glinerAPIToken      string
 	ollamaModel         string
 	ollamaTimeout       time.Duration
@@ -28,7 +30,7 @@ type options struct {
 
 func defaultOptions() options {
 	return options{
-		glinerURL:           "http://localhost:8090",
+		serviceURL:          "http://localhost:8090",
 		ollamaBaseURL:       "http://localhost:11434",
 		ollamaModel:         "llama3.2:3b",
 		ollamaTimeout:       20 * time.Second,
@@ -43,15 +45,33 @@ func defaultOptions() options {
 // WithOllama selects Ollama and sets its base URL and model.
 func WithOllama(baseURL, model string) Option {
 	return func(o *options) {
-		o.glinerURL = ""
+		o.serviceURL = ""
+		o.serviceName = "ollama"
 		o.ollamaBaseURL = baseURL
 		o.ollamaModel = model
 	}
 }
 
+// WithDistilBERT selects the private DistilBERT service for contextual PII detection.
+// The service runs separately from Go and defaults to http://localhost:8090.
+func WithDistilBERT(baseURL string) Option {
+	return func(o *options) {
+		o.serviceName = "distilbert"
+		o.serviceURL = baseURL
+	}
+}
+
+// WithDistilBERTAPIToken sets the optional bearer token for DistilBERT requests.
+func WithDistilBERTAPIToken(token string) Option {
+	return func(o *options) { o.distilBERTAPIToken = token }
+}
+
 // WithGLiNER selects a private GLiNER service for contextual PII detection.
 func WithGLiNER(baseURL string) Option {
-	return func(o *options) { o.glinerURL = baseURL }
+	return func(o *options) {
+		o.serviceName = "gliner"
+		o.serviceURL = baseURL
+	}
 }
 
 // WithGLiNERAPIToken sets the optional bearer token for GLiNER detection requests.

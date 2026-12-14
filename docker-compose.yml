@@ -3,12 +3,14 @@ services:
     build:
       context: .
       dockerfile: deploy/gliner/Dockerfile
+      target: "${PII_DETECTOR:-distilbert}"
     restart: unless-stopped
     environment:
-      GLINER_CPU_THREADS: "${GLINER_CPU_THREADS:-4}"
-      GLINER_BATCH_SIZE: "${GLINER_BATCH_SIZE:-8}"
+      DETECTOR_CPU_THREADS: "${DETECTOR_CPU_THREADS:-${GLINER_CPU_THREADS:-4}}"
+      DETECTOR_BATCH_SIZE: "${DETECTOR_BATCH_SIZE:-${GLINER_BATCH_SIZE:-8}}"
+      DISTILBERT_API_TOKEN: "${DISTILBERT_API_TOKEN:-}"
       GLINER_API_TOKEN: "${GLINER_API_TOKEN:-}"
-      GLINER_MAX_PENDING: "${GLINER_MAX_PENDING:-16}"
+      DETECTOR_MAX_PENDING: "${DETECTOR_MAX_PENDING:-${GLINER_MAX_PENDING:-16}}"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/readyz', timeout=3).close()"]
       interval: 5s
@@ -25,7 +27,10 @@ services:
       - path: .env
         required: false
     environment:
+      PII_DETECTOR: "${PII_DETECTOR:-distilbert}"
+      DISTILBERT_BASE_URL: http://gliner-detector:8090
       GLINER_BASE_URL: http://gliner-detector:8090
+      DISTILBERT_API_TOKEN: "${DISTILBERT_API_TOKEN:-}"
       GLINER_API_TOKEN: "${GLINER_API_TOKEN:-}"
     volumes:
       - "${LLM_HASHER_VAULT_DATA:-vault_data}:/app/data"

@@ -11,18 +11,21 @@ import (
 )
 
 const (
-	DetectorGLiNER = "gliner"
-	DetectorOllama = "ollama"
+	DetectorDistilBERT = "distilbert"
+	DetectorGLiNER     = "gliner"
+	DetectorOllama     = "ollama"
 )
 
 // Config is the top-level application configuration.
 type Config struct {
-	Detector  string        `yaml:"detector"`
-	Server    ServerConfig  `yaml:"server"`
-	Ollama    OllamaConfig  `yaml:"ollama"`
-	GLiNERURL string        `yaml:"gliner_url"`
-	Vault     VaultConfig   `yaml:"vault"`
-	General   GeneralConfig `yaml:"general"`
+	Detector         string        `yaml:"detector"`
+	Server           ServerConfig  `yaml:"server"`
+	Ollama           OllamaConfig  `yaml:"ollama"`
+	DistilBERTURL    string        `yaml:"distilbert_url"`
+	GLiNERURL        string        `yaml:"gliner_url"`
+	DetectorAPIToken string        `yaml:"-"`
+	Vault            VaultConfig   `yaml:"vault"`
+	General          GeneralConfig `yaml:"general"`
 }
 
 type ServerConfig struct {
@@ -76,8 +79,10 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	if cfg.Detector == "" {
-		cfg.Detector = DetectorGLiNER
-		if document.Kind != 0 && cfg.GLiNERURL == "" {
+		cfg.Detector = DetectorDistilBERT
+		if cfg.DistilBERTURL == "" && cfg.GLiNERURL != "" {
+			cfg.Detector = DetectorGLiNER
+		} else if document.Kind != 0 && cfg.DistilBERTURL == "" {
 			var legacy struct {
 				Ollama *yaml.Node `yaml:"ollama"`
 			}
@@ -91,6 +96,23 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.GLiNERURL == "" {
 		cfg.GLiNERURL = "http://localhost:8090"
+	}
+	switch cfg.Detector {
+	case DetectorGLiNER:
+		cfg.DetectorAPIToken = os.Getenv("GLINER_API_TOKEN")
+	case DetectorDistilBERT:
+		cfg.DetectorAPIToken = os.Getenv("DISTILBERT_API_TOKEN")
+		if cfg.DistilBERTURL == "" {
+			cfg.DistilBERTURL = "http://localhost:8090"
+			if cfg.DetectorAPIToken == "" {
+				cfg.DistilBERTURL = cfg.GLiNERURL
+			}
+		}
+		// Legacy deployments used GLINER_* for the same private HTTP service.
+		// Never attach that credential to an unrelated DistilBERT endpoint.
+		if cfg.DetectorAPIToken == "" && strings.TrimRight(cfg.DistilBERTURL, "/") == strings.TrimRight(cfg.GLiNERURL, "/") {
+			cfg.DetectorAPIToken = os.Getenv("GLINER_API_TOKEN")
+		}
 	}
 	cfg.Server.APIToken = os.Getenv("LLM_HASHER_API_TOKEN")
 	if err := cfg.validate(); err != nil {
@@ -150,13 +172,13 @@ func (c *Config) validate() error {
 		return fmt.Errorf("server.port must be 1–65535")
 	}
 	switch c.Detector {
-	case DetectorGLiNER:
+	case DetectorDistilBERT, DetectorGLiNER:
 	case DetectorOllama:
 		if c.Ollama.BaseURL == "" {
 			return fmt.Errorf("ollama.base_url is required")
 		}
 	default:
-		return fmt.Errorf("detector must be gliner or ollama")
+		return fmt.Errorf("detector must be distilbert, gliner or ollama")
 	}
 	if c.Ollama.ConfidenceThreshold < 0 || c.Ollama.ConfidenceThreshold > 1 {
 		return fmt.Errorf("ollama.confidence_threshold must be 0.0–1.0")

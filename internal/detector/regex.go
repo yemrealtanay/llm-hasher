@@ -66,7 +66,8 @@ var regexRules = []regexRule{
 	{
 		Type: PIITypePhoneNumber,
 		// International and local formats: +90 555 123 45 67, (212) 555-1234, etc.
-		Pattern: regexp.MustCompile(`(?:\+?[\d]{1,3}[\s\-.]?)?\(?\d{2,4}\)?[\s\-.]?\d{3,4}[\s\-.]?\d{2,4}[\s\-.]?\d{0,4}\b`),
+		// Leave trailing separators intact so the vault token stays separate from the next word.
+		Pattern: regexp.MustCompile(`(?:\+?[\d]{1,3}[\s\-.]?)?\(?\d{2,4}\)?[\s\-.]?\d{3,4}[\s\-.]?\d{2,4}(?:[\s\-.]?\d{1,4})?\b`),
 	},
 	{
 		Type: PIITypeIPAddress,

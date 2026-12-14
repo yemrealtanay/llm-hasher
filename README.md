@@ -10,13 +10,17 @@ Restore original values on the way back. Your vault, your keys.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go)](go.mod)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker)](docker-compose.yml)
-[![GLiNER2](https://img.shields.io/badge/Detector-GLiNER2-blue)](https://github.com/fastino-ai/GLiNER2)
+[![DistilBERT](https://img.shields.io/badge/Detector-DistilBERT%20INT8-blue)](https://huggingface.co/ChadTollison/pii-distilbert-v5)
 
-[Quick Start](#quick-start) · [Latest release](https://github.com/yemrealtanay/llm-hasher/releases/latest) · [Upgrade to v1.0](#upgrade-to-v10) · [API Reference](#api-reference) · [Contributing](#contributing)
+[Quick Start](#quick-start) · [Latest release](https://github.com/yemrealtanay/llm-hasher/releases/latest) · [Upgrade to v1.2](#upgrade-to-v12) · [Transcript handling](#transcript-handling) · [API Reference](#api-reference) · [Contributing](#contributing)
 
 </div>
 
 ---
+
+**New in v1.2.0** — [DistilBERT PII v5](https://huggingface.co/ChadTollison/pii-distilbert-v5)
+runs locally on CPU with ONNX Runtime. The default image bundles about 66 MB
+of INT8 model weights. GLiNER2 and Ollama remain available.
 
 ## The Problem
 
@@ -30,7 +34,7 @@ You send customer transcripts, support chats, or documents to LLMs for summariza
 Your App ──► POST /v1/tokenize ──► llm-hasher ──► tokenized text
                                        │
                               detects PII locally
-                              (regex + GLiNER2 by default)
+                              (regex + DistilBERT by default)
                               stores in encrypted vault
 
 Your App ──► [your LLM call with tokenized text]
@@ -38,7 +42,7 @@ Your App ──► [your LLM call with tokenized text]
 Your App ──► POST /v1/detokenize ──► llm-hasher ──► original text restored
 ```
 
-**Example:**
+**Example**
 
 ```
 Input:   "Hi, my card is 4111-1111-1111-1111 and email is john@example.com"
@@ -50,12 +54,12 @@ The LLM receives the tokenized version and sees a `CREDIT_CARD` token in place o
 
 ## Features
 
-- **Local PII detection** with [GLiNER2-PII](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) by default and [Ollama](https://ollama.com) as an option
+- **Local PII detection** with DistilBERT by default and optional [GLiNER2](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi) or [Ollama](https://ollama.com)
 - **Hybrid detection** — fast regex for structured types (credit cards, emails, phone numbers, IBAN, IPs) and a local detector for contextual types (names, addresses, national IDs, passports)
 - **Encrypted vault** — token↔value mappings stored in SQLite with AES-256-GCM encryption, keys never leave the process
 - **Your own IDs** — use `context_id` from your domain (`"zoom_call_789"`, `"contact_123"`) instead of tracking foreign UUIDs
 - **Deduplication** — the same PII within a context always maps to the same token, so LLMs can reason consistently
-- **Long transcripts** are processed in overlapping windows. GLiNER2 batches windows on CPU.
+- **Long transcripts** are processed in overlapping windows. DistilBERT batches windows on CPU.
 - **HTTP service and Go library** with a self-hosted contextual detector and SQLite vault
 
 ## Supported PII Types
@@ -67,32 +71,44 @@ The LLM receives the tokenized version and sees a `CREDIT_CARD` token in place o
 | `PHONE_NUMBER` | Regex (international formats) |
 | `IP_ADDRESS` | Regex (IPv4) |
 | `BANK_ACCOUNT` | Regex (compact IBANs, GB IBANs with optional spaces and lowercase, and UK sort codes and account numbers with labels) |
-| `PERSON_NAME` | GLiNER2 or Ollama |
-| `HOME_ADDRESS` | GLiNER2 or Ollama |
-| `NATIONAL_ID` | GLiNER2 or Ollama |
-| `PASSPORT` | GLiNER2 or Ollama |
-| `DATE_OF_BIRTH` | GLiNER2 |
+| `PERSON_NAME` | DistilBERT, GLiNER2 or Ollama |
+| `HOME_ADDRESS` | DistilBERT, GLiNER2 or Ollama |
+| `NATIONAL_ID` | DistilBERT, GLiNER2 or Ollama |
+| `PASSPORT` | DistilBERT, GLiNER2 or Ollama |
+| `DATE_OF_BIRTH` | DistilBERT or GLiNER2 |
 
 ---
 
 ## Quick Start
 
-### Docker Compose with GLiNER2
+### Docker Compose with DistilBERT
 
 ```bash
-git clone https://github.com/yemrealtanay/llm-hasher
+git clone --branch v1.2.0 https://github.com/yemrealtanay/llm-hasher.git
 cd llm-hasher
 docker compose up -d --build
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-The first build downloads about 1.2 GB of model weights. The GLiNER2 detector
-runs on CPU inside the Compose network and loads the bundled model at startup.
+The first build downloads and checks the [pinned model files](deploy/gliner/model.json)
+against their SHA-256 digests. Inference runs offline inside the Compose network.
+Check the startup log with `docker compose logs gliner-detector`. Look for
+`distilbert-v5-int8 ready`.
 The host API binds to `127.0.0.1:8080`. The local vault uses a named volume so
 SQLite and the generated encryption key survive container replacement.
 
 Copy `configs/config.example.yaml` to `configs/config.yaml` and set
 `LLM_HASHER_CONFIG=./configs/config.yaml` in `.env` to use a custom config.
+
+### Choose the previous GLiNER2 detector
+
+```bash
+PII_DETECTOR=gliner docker compose up -d --build
+```
+
+Set `PII_DETECTOR=gliner` in `.env` to keep that choice on subsequent builds.
+The detector image and the hasher configuration must agree. If you mount a
+custom YAML file, also set `detector: gliner` in it.
 
 ### Docker Compose with Ollama
 
@@ -105,6 +121,53 @@ curl --fail http://127.0.0.1:8080/readyz
 
 This configuration starts Ollama, downloads `llama3.2:3b`, and uses the same
 HTTP API and vault. Set `OLLAMA_MODEL` in `.env` to select another available model.
+
+## Upgrade to v1.2
+
+**v1.2.0 switches the default contextual detector from GLiNER2 to DistilBERT.**
+The HTTP endpoints, context IDs, token format, SQLite schema and vault key
+remain compatible. Keep your vault volume and key when rebuilding. Existing
+tokens can be restored without running either model. A new detector can
+choose different spans or entity types on the same input.
+
+- **Compose** — Update both services with `docker compose up -d --build`.
+  The private service keeps its existing DNS name, `gliner-detector`.
+  To stay on GLiNER2, set `PII_DETECTOR=gliner` before rebuilding.
+- **Custom YAML** — Set `detector: distilbert` and
+  `distilbert_url: "http://gliner-detector:8090"` inside Compose.
+  For a standalone installation, use the URL of your private detector.
+- **Go library** — Use `hasher.WithDistilBERT(url)` and optionally
+  `hasher.WithDistilBERTAPIToken(token)`. A Go application still needs a running
+  detector service. Changing the Go option alone cannot replace a remote model.
+  `WithGLiNER` and `WithOllama` remain available.
+
+Start with representative text in each language you serve. Verify both
+missed and extra masks before switching production traffic. The
+[model card](https://huggingface.co/ChadTollison/pii-distilbert-v5) lists
+English, Spanish, French, German and Italian and describes the limitations
+of synthetic training data.
+
+### Transcript handling
+
+The new detector recognizes a compact JSON array with consecutive indices
+starting at zero and the keys `i`, `speaker`, `text` in that order. Send the
+array as a string in the usual `text` field.
+
+```python
+import json
+
+turns = [
+    {"i": 0, "speaker": "Alice Smith", "text": "Please call me tomorrow."},
+    {"i": 1, "speaker": "Agent", "text": "Thanks, Alice."},
+]
+transcript = json.dumps(turns, ensure_ascii=False, separators=(",", ":"))
+```
+
+With name detection enabled, the detector masks named speakers consistently,
+keeps generic role labels such as `Agent` and `Caller`, and looks for speaker
+names in the conversation. It also checks repeated names, addresses and
+identifiers within the same transcript. Each batch item gets its own matching
+rules. Plain text continues to use standard detection.
 
 ## Upgrade to v1.0
 
@@ -122,23 +185,14 @@ v0.3.0 mappings without converting the vault schema or changing token format.
 - Service authentication is optional. Configure `LLM_HASHER_API_TOKEN` for
   clients and `GLINER_API_TOKEN` for the private detector connection.
 
-### Local validation
-
-In four synthetic transcripts of 770–4,288 words, v0.3.0 and v1.0 each fully
-masked 27 of 27 labeled occurrences and produced identical masking spans.
-Both versions classified one passport number as `PHONE_NUMBER` while masking
-the full number. Median local tokenization time across eight requests per
-version was 3.13 s for v0.3.0 and 3.00 s for v1.0. Both used the same GLiNER2
-model, CPU thread count, and batch size. These timings describe this local run.
-
 Read the [v1.0.0 release notes](https://github.com/yemrealtanay/llm-hasher/releases/tag/v1.0.0)
 before upgrading an existing client.
 
 ### Older v0.2.x and Compose installations
 
 Existing standalone configurations with an `ollama:` section and no explicit
-`detector` keep using Ollama. Set `detector: gliner` and point `gliner_url` at
-your private detector service to switch. Go applications that call
+`detector` keep using Ollama. Set `detector: distilbert` and point
+`distilbert_url` at your private detector service to switch. Go applications that call
 `hasher.WithOllama(...)` also keep their current detector.
 
 For an existing Compose installation using `./data`, set
@@ -146,14 +200,14 @@ For an existing Compose installation using `./data`, set
 same `VAULT_KEY` or key file and preserve the configured vault paths. To reuse
 your previous YAML config, set `LLM_HASHER_CONFIG=./configs/config.yaml` as
 well. Use the Ollama override with an Ollama config. To adopt the default
-Compose stack with that YAML, set `detector: gliner` and
-`gliner_url: "http://gliner-detector:8090"`. The container runs as UID 65532
+Compose stack with that YAML, set `detector: distilbert` and
+`distilbert_url: "http://gliner-detector:8090"`. The container runs as UID 65532
 and needs write access to the bound data directory.
 
 ### Run the Go binary
 
 `make setup` copies the example config and builds the Go binary. Start a
-detector first, then run `make run`. The default GLiNER2 endpoint is
+detector first, then run `make run`. The default DistilBERT endpoint is
 `http://localhost:8090`. Use [the detector Dockerfile](deploy/gliner/Dockerfile)
 or point the config at a privately hosted detector.
 
@@ -166,7 +220,7 @@ or point the config at a privately hosted detector.
 
 Detect and replace PII in text with vault-backed tokens.
 
-**Request:**
+**Request**
 ```json
 {
   "text": "My card is 4111-1111-1111-1111 and I live at 123 Main St, Boston",
@@ -181,7 +235,7 @@ Detect and replace PII in text with vault-backed tokens.
 | `context_id` | no | Your own ID to scope the mappings. If omitted, a random one is generated and returned. Use a stable ID from your domain for later detokenization. |
 | `ttl` | no | Context lifetime (e.g. `"24h"`, `"168h"`). Omit it or use `"0"` to use the server default. Invalid durations or durations above the configured maximum return HTTP 400 with `invalid_ttl`. |
 
-**Response:**
+**Response**
 ```json
 {
   "tokenized_text": "My card is CREDIT_CARD_zoomca_4f8a2b10 and I live at HOME_ADDRESS_zoomca_9c3d1a20",
@@ -212,7 +266,7 @@ an unavailable context passes through the input as `original_text`. Go callers
 using `Hasher.DetokenizeStrict` can check `hasher.ErrContextNotFound` with
 `errors.Is`.
 
-**Request:**
+**Request**
 ```json
 {
   "text": "The user provided CREDIT_CARD_zoomca_4f8a2b10 as payment. Reference: BANK_ACCOUNT_zoomca_HALLUCINATED.",
@@ -221,7 +275,7 @@ using `Hasher.DetokenizeStrict` can check `hasher.ErrContextNotFound` with
 }
 ```
 
-**Response:**
+**Response**
 ```json
 {
   "original_text": "The user provided 4111-1111-1111-1111 as payment. Reference: BANK_ACCOUNT_zoomca_HALLUCINATED.",
@@ -235,11 +289,11 @@ using `Hasher.DetokenizeStrict` can check `hasher.ErrContextNotFound` with
 
 ### `POST /v1/tokenize/batch`
 
-Tokenize up to 16 texts in one request (processed in parallel). Input validation
+Tokenize up to 16 texts in one request (with batched contextual inference). Input validation
 runs before processing. Each item's vault write is atomic. If detection fails for
 one item, mappings for other successful items may still be stored.
 
-**Request:**
+**Request**
 ```json
 {
   "items": [
@@ -320,13 +374,15 @@ show_to_user(resp.json()["original_text"])
 import "github.com/yemrealtanay/llm-hasher/pkg/hasher"
 
 h, err := hasher.New(
-    hasher.WithGLiNER("http://localhost:8090"),
+    hasher.WithDistilBERT("http://localhost:8090"),
     hasher.WithVault("data/vault.db", ""),
 )
+if err != nil { return err }
 defer h.Close()
 
 result, err := h.Tokenize(ctx, transcript, "zoom_call_789", nil)
-// result.Text contains tokenized transcript
+if err != nil { return err }
+// result.Text contains the tokenized transcript
 
 original, err := h.Detokenize(ctx, llmResponse, "zoom_call_789")
 ```
@@ -339,8 +395,8 @@ Copy `configs/config.example.yaml` to `configs/config.yaml` and adjust the detec
 vault, and listen address.
 
 ```yaml
-detector: gliner
-gliner_url: "http://localhost:8090"
+detector: distilbert
+distilbert_url: "http://localhost:8090"
 
 vault:
   db_path: "data/vault.db"
@@ -352,7 +408,8 @@ For Ollama, set `detector: ollama` and configure `ollama.base_url` and
 `ollama.model`. The existing `ollama.timeout`, `ollama.confidence_threshold`,
 and `ollama.enabled_types` settings still apply to the selected backend.
 `ollama.chunk_size` and `ollama.num_parallel` apply to Ollama only.
-The GLiNER2 service accepts `GLINER_CPU_THREADS` and `GLINER_BATCH_SIZE`.
+Both CPU detectors accept `DETECTOR_CPU_THREADS` and `DETECTOR_BATCH_SIZE`.
+See the [detector guide](deploy/gliner/README.md) for tuning and legacy settings.
 
 Set `VAULT_KEY` to 64 hex characters to supply a key explicitly. Without
 it, the example configuration generates and saves a key at `data/vault.key`.
@@ -362,13 +419,15 @@ HTTP contexts. Existing contexts keep their stored expiry.
 
 Keep both services on a private network. Set `LLM_HASHER_API_TOKEN` on the
 hasher to require `Authorization: Bearer <token>` on `/v1` routes. For a
-separate GLiNER service, set a different `GLINER_API_TOKEN` on both the hasher
-and GLiNER to protect `/detect`. Health endpoints remain available to probes.
+private detector connection, set a separate `DISTILBERT_API_TOKEN` on both
+services. Use `GLINER_API_TOKEN` with GLiNER2. These credentials protect
+`/detect` and `/detect/batch`. Health endpoints remain available to probes.
 
 ### Performance
 
-With GLiNER2, `/v1/tokenize/batch` groups contextual detection across the
-request's texts. The detector uses 256-word chunks with a 24-word overlap.
+With DistilBERT, `/v1/tokenize/batch` groups contextual detection across up to
+16 texts. The detector uses 256-token windows with a 64-token overlap.
+It checks whether the client has disconnected between batches.
 Inputs fully handled by regex skip contextual inference.
 
 Measure the first call and repeated calls separately on your own transcripts.
@@ -380,7 +439,7 @@ a detector or confidence threshold.
 
 ## Roadmap
 
-- [x] Tokenize / Detokenize API with local GLiNER2 and optional Ollama detection
+- [x] Tokenize / Detokenize API with local DistilBERT, GLiNER2 and Ollama support
 - [ ] **v2** — Built-in LLM proxy endpoints (OpenAI-compatible, Anthropic)
 - [ ] **v2** — Streaming tokenization (SSE) for large documents
 - [ ] **v2** — OpenTelemetry tracing
@@ -407,4 +466,7 @@ If llm-hasher saves you time or helps protect your users' data, consider sponsor
 
 ## License
 
-[MIT](LICENSE) — free to use, modify, and distribute.
+The library code is [MIT licensed](LICENSE). The default detector uses
+[ChadTollison/pii-distilbert-v5](https://huggingface.co/ChadTollison/pii-distilbert-v5)
+under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0). The image
+includes the model card with training data credits. Other models have their own licenses.

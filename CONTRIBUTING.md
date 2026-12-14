@@ -15,17 +15,18 @@ git clone https://github.com/yemrealtanay/llm-hasher
 cd llm-hasher
 make setup       # copies the example config and builds the binary
 make test        # run tests
-make docker-up   # start the GLiNER2 stack and local HTTP API
+make docker-up   # start the DistilBERT stack and local HTTP API
 ```
 
 ## Project Structure
 
 ```
 cmd/llm-hasher/      Binary entry point
+deploy/gliner/       DistilBERT and GLiNER2 detector images and HTTP service
 pkg/hasher/          Public library API — stable interface, breaking changes need discussion
 internal/
   config/            YAML config loading
-  detector/          PII detection (regex + GLiNER2 or Ollama)
+  detector/          PII detection (regex + DistilBERT, GLiNER2 or Ollama)
   tokenizer/         Token generation and text replacement
   vault/             Encrypted SQLite storage
   server/            HTTP handlers

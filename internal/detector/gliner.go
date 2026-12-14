@@ -14,15 +14,16 @@ import (
 	"github.com/yemrealtanay/llm-hasher/internal/requestid"
 )
 
-var errGLiNERBatchUnsupported = errors.New("GLiNER batch endpoint is unavailable")
+// DistilBERT and GLiNER use the same private detector protocol.
+var errBatchUnsupported = errors.New("detector batch endpoint is unavailable")
 
-type glinerRequest struct {
+type serviceRequest struct {
 	Text      string    `json:"text"`
 	Types     []PIIType `json:"types"`
 	Threshold float64   `json:"threshold"`
 }
 
-type glinerEntity struct {
+type serviceEntity struct {
 	Type       PIIType `json:"type"`
 	Value      string  `json:"value"`
 	Start      int     `json:"start"`
@@ -30,7 +31,7 @@ type glinerEntity struct {
 	Confidence float64 `json:"confidence"`
 }
 
-func (d *Detector) glinerTypes() []PIIType {
+func (d *Detector) contextualTypes() []PIIType {
 	var types []PIIType
 	for _, piiType := range AllPIITypes {
 		if d.enabled[piiType] && !regexDetectedTypes[piiType] {
@@ -40,19 +41,19 @@ func (d *Detector) glinerTypes() []PIIType {
 	return types
 }
 
-func (d *Detector) detectWithGLiNER(ctx context.Context, text string) ([]PIIEntity, error) {
-	types := d.glinerTypes()
+func (d *Detector) detectWithService(ctx context.Context, text string) ([]PIIEntity, error) {
+	types := d.contextualTypes()
 	if len(types) == 0 {
 		return nil, nil
 	}
-	payload := glinerRequest{Text: text, Types: types, Threshold: d.threshold}
+	payload := serviceRequest{Text: text, Types: types, Threshold: d.threshold}
 	var result struct {
-		Entities *[]glinerEntity `json:"entities"`
+		Entities *[]serviceEntity `json:"entities"`
 	}
-	if err := d.postGLiNER(ctx, "/detect", payload, &result); err != nil {
+	if err := d.postDetection(ctx, "/detect", payload, &result); err != nil {
 		return nil, err
 	}
-	return d.validateGLiNEREntities(text, result.Entities)
+	return d.validateEntities(text, result.Entities)
 }
 
 // BatchDetection is the detection result and error for one input in a batch.
@@ -61,11 +62,11 @@ type BatchDetection struct {
 	Err    error
 }
 
-// DetectGLiNERBatch preserves input order and document-relative offsets.
+// DetectBatch preserves input order and document-relative offsets.
 // It reports false when the caller should use individual detection instead.
-func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]BatchDetection, bool) {
-	types := d.glinerTypes()
-	if len(texts) < 2 || len(texts) > 16 || d.glinerURL == "" || len(types) == 0 {
+func (d *Detector) DetectBatch(ctx context.Context, texts []string) ([]BatchDetection, bool) {
+	types := d.contextualTypes()
+	if len(texts) < 2 || len(texts) > 16 || d.serviceURL == "" || len(types) == 0 {
 		return nil, false
 	}
 
@@ -91,22 +92,22 @@ func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]Bat
 		Threshold float64   `json:"threshold"`
 	}{Texts: masked, Types: types, Threshold: d.threshold}
 	var response struct {
-		Entities []*[]glinerEntity `json:"entities"`
+		Entities []*[]serviceEntity `json:"entities"`
 	}
-	err := d.postGLiNER(ctx, "/detect/batch", payload, &response)
-	if errors.Is(err, errGLiNERBatchUnsupported) {
+	err := d.postDetection(ctx, "/detect/batch", payload, &response)
+	if errors.Is(err, errBatchUnsupported) {
 		// Keep the same public API usable with older detector deployments.
 		return nil, false
 	}
 	if err == nil && len(response.Entities) != len(masked) {
-		err = fmt.Errorf("GLiNER returned %d result lists for %d texts", len(response.Entities), len(masked))
+		err = fmt.Errorf("detector returned %d result lists for %d texts", len(response.Entities), len(masked))
 	}
 	for j, i := range positions {
 		if err != nil {
 			results[i].Err = err
 			continue
 		}
-		entities, validationErr := d.validateGLiNEREntities(masked[j], response.Entities[j])
+		entities, validationErr := d.validateEntities(masked[j], response.Entities[j])
 		if validationErr != nil {
 			results[i].Err = validationErr
 			continue
@@ -116,7 +117,7 @@ func (d *Detector) DetectGLiNERBatch(ctx context.Context, texts []string) ([]Bat
 	return results, true
 }
 
-func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result any) (callErr error) {
+func (d *Detector) postDetection(ctx context.Context, path string, payload, result any) (callErr error) {
 	var status int
 	id := requestid.FromContext(ctx)
 	if id != "" {
@@ -131,7 +132,8 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 			case callErr != nil:
 				outcome = "error"
 			}
-			slog.InfoContext(ctx, "gliner_request",
+			// Preserve the original event name for existing log queries.
+			slog.InfoContext(ctx, "gliner_request", "detector", d.serviceName,
 				"request_id", id, "route", path, "status", status,
 				"duration_ms", time.Since(startedAt).Milliseconds(), "outcome", outcome,
 			)
@@ -139,18 +141,18 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("encode GLiNER request: %w", err)
+		return fmt.Errorf("encode detector request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.glinerURL+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.serviceURL+path, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build GLiNER request: %w", err)
+		return fmt.Errorf("build detector request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if id != "" {
 		req.Header.Set(requestid.Header, id)
 	}
-	if d.glinerAPIToken != "" {
-		req.Header.Set("Authorization", "Bearer "+d.glinerAPIToken)
+	if d.serviceAPIToken != "" {
+		req.Header.Set("Authorization", "Bearer "+d.serviceAPIToken)
 	}
 	// Keep the transcript and service credentials on the configured detector endpoint.
 	client := *d.httpClient
@@ -159,7 +161,7 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GLiNER request: %w", err)
+		return fmt.Errorf("detector request: %w", err)
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
@@ -167,21 +169,21 @@ func (d *Detector) postGLiNER(ctx context.Context, path string, payload, result 
 		return ErrBusy
 	}
 	if path == "/detect/batch" && resp.StatusCode == http.StatusNotFound {
-		return errGLiNERBatchUnsupported
+		return errBatchUnsupported
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GLiNER returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("detector returned HTTP %d", resp.StatusCode)
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
-		return fmt.Errorf("decode GLiNER response: %w", err)
+		return fmt.Errorf("decode detector response: %w", err)
 	}
 	return nil
 }
 
-func (d *Detector) validateGLiNEREntities(text string, result *[]glinerEntity) ([]PIIEntity, error) {
+func (d *Detector) validateEntities(text string, result *[]serviceEntity) ([]PIIEntity, error) {
 	if result == nil {
-		return nil, fmt.Errorf("GLiNER response did not include an entity list")
+		return nil, fmt.Errorf("detector response did not include an entity list")
 	}
 
 	entities := make([]PIIEntity, 0, len(*result))
@@ -190,7 +192,7 @@ func (d *Detector) validateGLiNEREntities(text string, result *[]glinerEntity) (
 			entity.Confidence < d.threshold || entity.Confidence > 1 ||
 			entity.Start < 0 || entity.Start >= entity.End || entity.End > len(text) ||
 			entity.Value != text[entity.Start:entity.End] {
-			return nil, fmt.Errorf("GLiNER returned an invalid entity")
+			return nil, fmt.Errorf("detector returned an invalid entity")
 		}
 		entities = append(entities, PIIEntity(entity))
 	}

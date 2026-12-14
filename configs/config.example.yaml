@@ -9,13 +9,17 @@ server:
   write_timeout: "60s"
 
 # ─── Detector settings and optional Ollama model ───────────────────────────
-# Contextual detector. Select "ollama" to use an existing Ollama service.
-detector: "${PII_DETECTOR:-gliner}"
-gliner_url: "${GLINER_BASE_URL:-http://localhost:8090}"
+# Match the model running in the private detector service, or select "ollama".
+# Both HTTP detectors default to http://localhost:8090. Legacy GLINER_* settings
+# are reused together if neither DistilBERT setting is supplied.
+detector: "${PII_DETECTOR:-distilbert}"
+distilbert_url: "${DISTILBERT_BASE_URL:-}"
+gliner_url: "${GLINER_BASE_URL:-}"
 
 ollama:
   base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}"
   model: "${OLLAMA_MODEL:-llama3.2:3b}"
+  # Timeout, confidence threshold and enabled types apply to all detectors.
   timeout: "20s"
   confidence_threshold: 0.7  # contextual detections below this are ignored
   chunk_size: 800             # words per chunk before parallel processing

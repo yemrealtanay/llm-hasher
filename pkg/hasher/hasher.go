@@ -4,14 +4,14 @@
 // Basic usage:
 //
 //	h, err := hasher.New(
-//	    hasher.WithOllama("http://localhost:11434", "llama3.2:3b"),
+//	    hasher.WithDistilBERT("http://localhost:8090"),
 //	    hasher.WithVault("data/vault.db", ""),
 //	)
 //	if err != nil { ... }
 //	defer h.Close()
 //
 //	result, err := h.Tokenize(ctx, "My card is 4111-1111-1111-1111", "conv_123", nil)
-//	// result.Text == "My card is CREDIT_CARD_conv12_4f8a2b"
+//	// result.Text == "My card is CREDIT_CARD_conv12_4f8a2b10"
 //
 //	original, err := h.Detokenize(ctx, result.Text, "conv_123")
 //	// original == "My card is 4111-1111-1111-1111"
@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,11 +79,31 @@ type DetectedEntity struct {
 	Original string
 }
 
-// New creates a Hasher with the given options.
+// New creates a Hasher. By default it uses the DistilBERT HTTP service on
+// localhost:8090. Use WithGLiNER or WithOllama to select another backend.
 func New(opts ...Option) (*Hasher, error) {
 	o := defaultOptions()
 	for _, opt := range opts {
 		opt(&o)
+	}
+
+	if o.serviceName == "" {
+		o.serviceName = "distilbert"
+		// Before DistilBERT, callers could supply only a GLiNER token.
+		if o.glinerAPIToken != "" && o.distilBERTAPIToken == "" {
+			o.serviceName = "gliner"
+		}
+	}
+	// A blank service URL would silently select the Ollama transport.
+	if o.serviceName != "ollama" && strings.TrimRight(o.serviceURL, "/") == "" {
+		return nil, fmt.Errorf("%s service URL is required", o.serviceName)
+	}
+	var token string
+	switch o.serviceName {
+	case "distilbert":
+		token = o.distilBERTAPIToken
+	case "gliner":
+		token = o.glinerAPIToken
 	}
 
 	v, err := vault.Open(o.vaultDBPath, o.vaultKeyFile)
@@ -97,8 +118,9 @@ func New(opts ...Option) (*Hasher, error) {
 
 	det := detector.New(detector.Config{
 		OllamaBaseURL:       o.ollamaBaseURL,
-		GLiNERURL:           o.glinerURL,
-		GLiNERAPIToken:      o.glinerAPIToken,
+		ServiceName:         o.serviceName,
+		ServiceURL:          o.serviceURL,
+		ServiceAPIToken:     token,
 		Model:               o.ollamaModel,
 		ConfidenceThreshold: o.confidenceThreshold,
 		ChunkSize:           o.chunkSize,
@@ -147,7 +169,7 @@ func (h *Hasher) TokenizeBatch(ctx context.Context, items []BatchItem) []BatchRe
 		texts[i] = item.Text
 		expiries[i] = h.resolveExpiry(item.ExpiresAt)
 	}
-	detections, supported := h.detector.DetectGLiNERBatch(ctx, texts)
+	detections, supported := h.detector.DetectBatch(ctx, texts)
 	results := make([]BatchResult, len(items))
 	if !supported {
 		var wg sync.WaitGroup
@@ -234,7 +256,7 @@ func (h *Hasher) DeleteContext(ctx context.Context, contextID string) error {
 	return h.vault.DeleteContext(ctx, contextID)
 }
 
-// Ping checks that the Ollama service is reachable.
+// Ping checks that the selected contextual detector is reachable.
 func (h *Hasher) Ping(ctx context.Context) error {
 	return h.detector.Ping(ctx)
 }

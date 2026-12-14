@@ -1,90 +1,117 @@
-# Deploy the GLiNER2-PII detector
+# Local contextual detection
 
-GLiNER2-PII is the default contextual detector for new installations. The
-root Docker Compose file includes the detector and llm-hasher. Use separate
-test instances and vaults when comparing GLiNER2 with Ollama.
+llm-hasher v1.2 uses [ChadTollison/pii-distilbert-v5](https://huggingface.co/ChadTollison/pii-distilbert-v5)
+by default. The detector runs on CPU using ONNX Runtime. Its private HTTP
+interface accepts text and returns detected spans with UTF-8 byte offsets.
+The Go service handles structured patterns, verifies the spans and stores the
+token mappings in its encrypted vault.
 
-Set `GLINER_API_TOKEN` on both services to authenticate requests to `/detect`.
-Use a different token for the hasher's `LLM_HASHER_API_TOKEN`.
-`GLINER_MAX_PENDING` bounds concurrent detection requests, including those
-waiting for inference. It defaults to 16. When full, `/detect` responds with 503.
+## Run the default detector
+
+From the repository root, start the full stack with `docker compose up -d --build`.
+To start only the detector for a Go client on the same host, use the following
+commands.
+
+```sh
+docker build -t llm-hasher-distilbert -f deploy/gliner/Dockerfile .
+docker run --rm -p 127.0.0.1:8090:8090 llm-hasher-distilbert
+```
+
+Check `GET /readyz` on port 8090. The startup log reports
+`distilbert-v5-int8 ready`. The hasher's own `GET /readyz` on port 8080 checks
+its connection to the detector.
+
+The build verifies each downloaded file against [model.json](model.json).
+The final image includes the INT8 weights, tokenizer, configuration and
+model card in `/opt/distilbert`. Inference works offline. The detector needs
+no vault or persistent volume.
+
+## Choose a backend
+
+| Backend | Compose | Go option |
+| --- | --- | --- |
+| DistilBERT INT8 | `docker compose up -d --build` | `hasher.WithDistilBERT(url)` |
+| GLiNER2 | `PII_DETECTOR=gliner docker compose up -d --build` | `hasher.WithGLiNER(url)` |
+| Ollama | `docker compose -f docker-compose.yml -f docker-compose.ollama.yml up -d --build --remove-orphans` | `hasher.WithOllama(url, model)` |
+
+The Compose service name remains `gliner-detector` so existing DNS references
+work. Compose selects the Docker build target and passes the backend name
+to the bundled Go config. Set `PII_DETECTOR` in `.env` to keep a selection.
+When building the detector image directly, use `--target gliner` for the
+previous [GLiNER2 checkpoint](https://huggingface.co/fastino/gliner2-privacy-filter-PII-multi).
+The two images have separate dependencies and weights.
+
+For a custom config, pair `detector: distilbert` with `distilbert_url`, or
+`detector: gliner` with `gliner_url`. Point the URL at the corresponding
+running service. Both use port 8090 by default.
+
+## Service settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DISTILBERT_BASE_URL` | `http://localhost:8090` | Go endpoint outside Compose |
+| `DISTILBERT_API_TOKEN` | unset | Bearer token shared by the Go service and DistilBERT |
+| `DETECTOR_CPU_THREADS` | 4 | Inference threads |
+| `DETECTOR_BATCH_SIZE` | 8 | Windows processed together |
+| `DETECTOR_MAX_PENDING` | 16 | Maximum concurrent detector requests including queued work |
+| `PORT` | 8090 | Detector port |
+
+Keep the detector private. Set a distinct `LLM_HASHER_API_TOKEN` on the
+hasher for client authentication. GLiNER2 uses `GLINER_BASE_URL` and
+`GLINER_API_TOKEN`. The legacy `GLINER_CPU_THREADS`, `GLINER_BATCH_SIZE`
+and `GLINER_MAX_PENDING` settings still work. Prefer the new variables for
+new installations. Set the matching endpoint and credential explicitly
+when the two models run on separate hosts.
 
 ## Railway
 
-In the same Railway environment, create two private services from this repository.
-Use the repository root as the build context for both.
+Build both private services from the repository root. For the detector, set
+`RAILWAY_DOCKERFILE_PATH=/deploy/gliner/Dockerfile` and `PORT=8090`.
+The default image includes DistilBERT. On the hasher, set
+`PII_DETECTOR=distilbert` and point `DISTILBERT_BASE_URL` at the detector's
+private address, for example `http://${{gliner-detector.RAILWAY_PRIVATE_DOMAIN}}:8090`
+if the service is named `gliner-detector`. Set the same `DISTILBERT_API_TOKEN`
+on both services. Check `/readyz` on each service.
 
-| Service | Variables | Health check |
-| --- | --- | --- |
-| `gliner-detector` | `RAILWAY_DOCKERFILE_PATH=/deploy/gliner/Dockerfile`, `PORT=8090`, `GLINER_CPU_THREADS=8`, `GLINER_BATCH_SIZE=8` | `/readyz` |
-| `llm-hasher-gliner` | `PORT=8080`, `GLINER_BASE_URL=http://${{gliner-detector.RAILWAY_PRIVATE_DOMAIN}}:8090`, `VAULT_KEY` | `/healthz` |
+Keep the existing hasher volume at `/app/data` and preserve the vault key when
+upgrading. New installations can generate a separate `VAULT_KEY` with
+`openssl rand -hex 32`. Only the hasher needs the vault key.
 
-Generate a separate vault key with `openssl rand -hex 32`. The detector needs no volume. Attach a persistent volume at `/app/data` on the
-hasher if context mappings must survive replacement. The detector image contains
-the pinned model and runs inference offline. The hasher's `/readyz` checks the
-selected detector.
+## Detection and transcript handling
 
-## Diagnose detector latency
+- Go replaces regex matches with spaces for the detector pass, preserving
+  byte offsets. Whitespace-only input skips inference.
+- DistilBERT processes up to 256 tokens per window with 64 tokens of overlap.
+  The most central prediction wins when windows overlap. The detector checks
+  for disconnected clients between model batches.
+- The hasher groups up to 16 texts in one `/detect/batch` request. Each item
+  retains its own entity list in input order. Older services that return
+  HTTP 404 for this route receive individual `/detect` requests.
+- [Compact transcripts](../../README.md#transcript-handling) receive additional
+  speaker and repeat checks. The detector works on each document separately
+  and preserves JSON syntax. Role labels such as Caller and Agent remain
+  visible when they stand alone. Ambiguous names and speech transcription
+  errors can still produce missed or extra masks.
 
-Match the hasher's `request_id` (also returned as `X-Request-ID`) with
-`gliner_detection` in the detector logs. One hasher request can produce multiple
-detector records if it falls back to individual calls.
+The model card lists English, Spanish, French, German and Italian. Validate
+your language, thresholds and domain with labeled examples. Compare detected
+spans, false positives and strict restoration. Always keep the original
+context ID for each restoration check.
+
+## Diagnose latency
+
+Match the `X-Request-ID` returned by the hasher to the detector's
+`request_id`. The existing event names `gliner_request` and
+`gliner_detection` are retained for compatibility. Check `model` on the
+detector event to identify the running backend.
 
 - `queue_wait_ms` measures the wait for the model lock.
-- `inference_ms` measures the batch model call, including chunk processing.
-- `total_ms` measures detector handling through the response write. The hasher
-  records end-to-end `duration_ms` in `request` and the detector round trip in
-  `gliner_request`. A `gliner_request` status of 0 means no HTTP response
-  headers were received.
-- `outcome=client_disconnected` means socket I/O failed after the client
-  disconnected. `attempted_http_status` shows the response the detector tried to
-  send, if any. `outcome=capacity_reached` identifies an admission rejection.
-- `outcome=client_disconnected_before_inference` means a queued request had
-  already lost its connection when it acquired the model lock. The detector
-  skips inference and logs `queue_wait_ms` with a null `inference_ms`.
+- `inference_ms` measures the model batch.
+- `total_ms` measures detector handling through the response write.
+- The Go service records its detector round trip in `gliner_request` and
+  end-to-end duration in `request`.
+- `capacity_reached` corresponds to HTTP 503. Disconnections can be recorded
+  before or during inference, or when writing the response.
 
-The detector records the document and character counts, timings and statuses.
-It does not include transcript text, prompts, entities or tokens.
-
-## Detection compatibility
-
-The detector returns UTF-8 byte spans. The Go service validates those spans and
-continues to run the existing regex rules and vault code. The confidence threshold
-starts at the existing 0.7 for comparison. These are scores from different models
-and must be calibrated independently if the PoC proceeds.
-
-The hasher's `/v1/tokenize/batch` groups contextual detection for up to 16 texts
-in one private `/detect/batch` call. GLiNER2 batches chunks across those texts
-and returns one result list per text in input order. The public hasher response
-and per-item vault transactions stay the same. With an older detector that
-returns HTTP 404 for the batch route, the hasher still uses individual `/detect`
-calls. Deploying the detector first allows both versions of the hasher to work.
-
-Regex matches are replaced with spaces before contextual detection to preserve
-byte offsets. Inputs with only whitespace left after this pass skip the detector.
-Explicitly labeled passport numbers, national ID numbers and formatted SSNs can
-be found by regex. The contextual detector still handles other forms of those types.
-
-## Library and standalone server
-
-The Go library exposes `hasher.WithGLiNER(baseURL)`. The standalone server accepts
-`detector: gliner` and `gliner_url`. The bundled config reads the URL from
-`GLINER_BASE_URL`. Use `detector: ollama` to select Ollama. An unavailable selected detector
-fails tokenization without returning a partially masked response.
-
-## Compare GLiNER batch sizes
-
-Set `GLINER_BATCH_SIZE` on `gliner-detector` and redeploy it for each measurement.
-The default is `4`. The startup log prints the effective batch size and CPU
-thread count. To compare `2`, `4`, and `8`, hold `GLINER_CPU_THREADS` at `8` and
-send the same transcripts to the same hasher. Record tokenization latency and
-compare the original spans and PII types. Token strings vary between contexts.
-
-## Compare with the Ollama baseline
-
-Tunnel to each hasher on a separate localhost port. Send the same labeled
-synthetic transcripts to each. Record the first request separately from repeated
-requests, and compare exact labeled spans, unexpected masks, and strict
-detokenization. Include repeated names, no-PII calls, Unicode names, UK addresses,
-and mentions near chunk boundaries. Retain each response's own context ID when
-testing detokenization.
+Detector logs include counts, timings and status codes. They omit document
+contents, detected values and vault tokens.

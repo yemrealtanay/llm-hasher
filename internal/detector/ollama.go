@@ -16,22 +16,24 @@ var ErrBusy = errors.New("contextual detector busy")
 
 // Detector combines regex and contextual PII detection.
 type Detector struct {
-	ollamaURL      string
-	glinerURL      string
-	glinerAPIToken string
-	model          string
-	threshold      float64
-	chunkSize      int // max words per LLM chunk
-	numParallel    int // max concurrent Ollama requests
-	enabled        map[PIIType]bool
-	httpClient     *http.Client
+	ollamaURL       string
+	serviceName     string
+	serviceURL      string
+	serviceAPIToken string
+	model           string
+	threshold       float64
+	chunkSize       int // max words per LLM chunk
+	numParallel     int // max concurrent Ollama requests
+	enabled         map[PIIType]bool
+	httpClient      *http.Client
 }
 
 // Config configures a Detector.
 type Config struct {
 	OllamaBaseURL       string
-	GLiNERURL           string
-	GLiNERAPIToken      string
+	ServiceName         string
+	ServiceURL          string
+	ServiceAPIToken     string
 	Model               string
 	ConfidenceThreshold float64
 	ChunkSize           int
@@ -66,15 +68,16 @@ func New(cfg Config) *Detector {
 	}
 
 	return &Detector{
-		ollamaURL:      strings.TrimRight(cfg.OllamaBaseURL, "/"),
-		glinerURL:      strings.TrimRight(cfg.GLiNERURL, "/"),
-		glinerAPIToken: cfg.GLiNERAPIToken,
-		model:          cfg.Model,
-		threshold:      cfg.ConfidenceThreshold,
-		chunkSize:      chunkSize,
-		numParallel:    numParallel,
-		enabled:        enabled,
-		httpClient:     client,
+		ollamaURL:       strings.TrimRight(cfg.OllamaBaseURL, "/"),
+		serviceName:     cfg.ServiceName,
+		serviceURL:      strings.TrimRight(cfg.ServiceURL, "/"),
+		serviceAPIToken: cfg.ServiceAPIToken,
+		model:           cfg.Model,
+		threshold:       cfg.ConfidenceThreshold,
+		chunkSize:       chunkSize,
+		numParallel:     numParallel,
+		enabled:         enabled,
+		httpClient:      client,
 	}
 }
 
@@ -100,8 +103,8 @@ func (d *Detector) Detect(ctx context.Context, text string) (DetectionResult, er
 	var contextualEntities []PIIEntity
 	if needsContextualDetector && strings.TrimSpace(maskedText) != "" {
 		var err error
-		if d.glinerURL != "" {
-			contextualEntities, err = d.detectWithGLiNER(ctx, maskedText)
+		if d.serviceURL != "" {
+			contextualEntities, err = d.detectWithService(ctx, maskedText)
 		} else {
 			contextualEntities, err = d.detectWithLLM(ctx, maskedText)
 		}
@@ -274,8 +277,8 @@ func maskEntities(text string, entities []PIIEntity) string {
 // Ping checks that the selected contextual detector is ready.
 func (d *Detector) Ping(ctx context.Context) error {
 	name, endpoint := "ollama", d.ollamaURL+"/api/tags"
-	if d.glinerURL != "" {
-		name, endpoint = "gliner", d.glinerURL+"/readyz"
+	if d.serviceURL != "" {
+		name, endpoint = d.serviceName, d.serviceURL+"/readyz"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

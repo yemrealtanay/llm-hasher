@@ -1,0 +1,11 @@
+{
+  "repo": "ChadTollison/pii-distilbert-v5",
+  "revision": "65dff25ab51fd09349796ef93223d0f88e9a8951",
+  "license": "apache-2.0",
+  "files": {
+    "README.md": "74745e29747bb2494230ac5ddb07ef8352c62b1a185cfac7e087517fb9cdbce1",
+    "config.json": "95bf432a558d8fc53e61f5903a20c1960f0af1112b93e0add347f22d060e6e5e",
+    "tokenizer.json": "6391b03e805bd3f746473a3747e4f3a5dca27489cbcd666bc48164835d04c40e",
+    "onnx/model_quantized.onnx": "d4b83e05c192ef949fb84889afbbf9b321d0ca580e9b82f509c913867f3755ac"
+  }
+}
